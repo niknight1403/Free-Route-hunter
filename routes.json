@@ -1,0 +1,276 @@
+{
+  "$schema": "https://free-route-hunter.local/schemas/routes-v1.json",
+  "meta": {
+    "name": "Free Route Hunter",
+    "version": "1.0.0",
+    "policy": "STRICT_FREE_ONLY",
+    "currency": "EUR",
+    "max_cost_per_request": 0,
+    "quota_notice": "Provider free-tier limits change. rpm_limit and rpd_limit below are local safety caps, not provider guarantees.",
+    "self_optimization": {
+      "enabled": true,
+      "scoring_weights": {
+        "free_quota_health": 0.35,
+        "capability_match": 0.3,
+        "reliability_success_rate": 0.2,
+        "latency_score": 0.15
+      },
+      "rebalance_every_n_runs": 10,
+      "penalty_on_429": 0.35,
+      "penalty_on_5xx_or_timeout": 0.25,
+      "reward_on_success": 0.05
+    }
+  },
+  "rate_limit_rules": {
+    "global_defaults": {
+      "retry_on_status": [408, 425, 429, 500, 502, 503, 504, 599],
+      "max_retries_per_route": 1,
+      "base_backoff_ms": 1200,
+      "max_backoff_ms": 8000,
+      "jitter_factor": 0.25,
+      "cooldown_on_exhausted_ms": 60000
+    },
+    "profiles": {
+      "openrouter_free_tier": {
+        "rpm_limit": 20,
+        "rpd_limit": 50,
+        "safety_margin_pct": 15
+      },
+      "public_api_polite": {
+        "rpm_limit": 30,
+        "rpd_limit": 1000,
+        "min_interval_ms": 250
+      },
+      "local_mcp_and_plugin": {
+        "rpm_limit": 120,
+        "rpd_limit": 5000,
+        "max_concurrent_calls": 4,
+        "timeout_ms": 15000
+      }
+    }
+  },
+  "routes": {
+    "llm": [
+      {
+        "id": "llm_openrouter_auto_free",
+        "label": "OpenRouter Free Models Router",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "openrouter/free",
+        "capabilities": ["general", "reasoning", "coding", "tool_calling"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 30000,
+        "priority": 1,
+        "status": "active"
+      },
+      {
+        "id": "llm_gemma_4_31b_free",
+        "label": "Gemma free model candidate",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "google/gemma-4-31b-it:free",
+        "capabilities": ["reasoning", "coding", "structured_output"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 35000,
+        "priority": 2,
+        "status": "unverified"
+      },
+      {
+        "id": "llm_nemotron_3_5_lightning_free",
+        "label": "Nemotron free model candidate",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "nvidia/nemotron-3.5-lightning:free",
+        "capabilities": ["general", "agents", "long_context"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 30000,
+        "priority": 3,
+        "status": "unverified"
+      },
+      {
+        "id": "llm_local_ollama_fallback",
+        "label": "Local Ollama fallback",
+        "kind": "llm",
+        "provider": "ollama_local",
+        "endpoint": "http://127.0.0.1:11434/api/chat",
+        "auth": { "type": "none" },
+        "model": "${LOCAL_FREE_MODEL:-qwen2.5:7b}",
+        "capabilities": ["general", "coding", "offline_fallback"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "local_mcp_and_plugin",
+        "timeout_ms": 45000,
+        "priority": 4,
+        "status": "unverified_or_local"
+      }
+    ],
+    "api": [
+      {
+        "id": "api_open_meteo_weather",
+        "label": "Open-Meteo forecast",
+        "kind": "api",
+        "method": "GET",
+        "endpoint": "https://api.open-meteo.com/v1/forecast",
+        "auth": { "type": "none" },
+        "capabilities": ["weather", "forecast"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "public_api_polite",
+        "timeout_ms": 10000,
+        "priority": 1,
+        "status": "active"
+      },
+      {
+        "id": "api_wikipedia_rest_summary",
+        "label": "Wikipedia page summary",
+        "kind": "api",
+        "method": "GET",
+        "endpoint": "https://en.wikipedia.org/api/rest_v1/page/summary/{title}",
+        "auth": { "type": "none" },
+        "capabilities": ["knowledge_lookup", "entity_summary"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "public_api_polite",
+        "timeout_ms": 10000,
+        "priority": 1,
+        "status": "active"
+      },
+      {
+        "id": "api_duckduckgo_instant",
+        "label": "DuckDuckGo Instant Answer",
+        "kind": "api",
+        "method": "GET",
+        "endpoint": "https://api.duckduckgo.com/",
+        "auth": { "type": "none" },
+        "capabilities": ["quick_facts", "search_fallback"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "public_api_polite",
+        "timeout_ms": 10000,
+        "priority": 2,
+        "status": "active"
+      }
+    ],
+    "mcp": [
+      {
+        "id": "mcp_filesystem_local",
+        "label": "Local filesystem MCP (configuration only)",
+        "kind": "mcp",
+        "transport": "stdio",
+        "command": "${MCP_FS_CMD:-npx}",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "${WORKSPACE_DIR:-./workspace}"],
+        "capabilities": ["read_files", "workspace_search"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "local_mcp_and_plugin",
+        "timeout_ms": 15000,
+        "priority": 1,
+        "status": "configurable"
+      },
+      {
+        "id": "mcp_fetch_web",
+        "label": "Fetch MCP (configuration only)",
+        "kind": "mcp",
+        "transport": "stdio",
+        "command": "${MCP_FETCH_CMD:-uvx}",
+        "args": ["mcp-server-fetch"],
+        "capabilities": ["fetch_url", "html_to_markdown"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "local_mcp_and_plugin",
+        "timeout_ms": 20000,
+        "priority": 1,
+        "status": "configurable"
+      }
+    ],
+    "plugins": [
+      {
+        "id": "plugin_json_schema_validator",
+        "label": "JSON schema validator and repair",
+        "kind": "plugin",
+        "runtime": "python_local",
+        "entrypoint": "plugins/json_validator.py:validate_and_repair",
+        "capabilities": ["schema_validation", "json_repair"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "local_mcp_and_plugin",
+        "timeout_ms": 3000,
+        "priority": 1,
+        "status": "active"
+      },
+      {
+        "id": "plugin_context_chunker",
+        "label": "Context budget helper",
+        "kind": "plugin",
+        "runtime": "python_local",
+        "entrypoint": "plugins/chunker.py:fit_context_window",
+        "capabilities": ["context_truncation", "chunking"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "local_mcp_and_plugin",
+        "timeout_ms": 3000,
+        "priority": 1,
+        "status": "active"
+      },
+      {
+        "id": "plugin_response_cache",
+        "label": "SQLite TTL response cache",
+        "kind": "plugin",
+        "runtime": "python_local",
+        "entrypoint": "plugins/cache.py:lookup_or_store",
+        "capabilities": ["quota_saving", "deduplication"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "local_mcp_and_plugin",
+        "timeout_ms": 1500,
+        "priority": 1,
+        "status": "active"
+      }
+    ]
+  },
+  "fallback_chains": {
+    "default_reasoning_chain": {
+      "description": "Cache, context budget, then free LLM routes with failover.",
+      "steps": [
+        { "type": "plugin", "route_id": "plugin_response_cache", "on_hit": "return_cached" },
+        { "type": "plugin", "route_id": "plugin_context_chunker", "target_context_tokens": 120000 },
+        { "type": "llm_group", "route_ids": ["llm_openrouter_auto_free", "llm_gemma_4_31b_free", "llm_nemotron_3_5_lightning_free", "llm_local_ollama_fallback"], "mode": "ordered_failover" },
+        { "type": "plugin", "route_id": "plugin_json_schema_validator", "on_fail": "retry_with_repair_prompt" },
+        { "type": "plugin", "route_id": "plugin_response_cache", "action": "store_result" }
+      ]
+    },
+    "research_and_grounding_chain": {
+      "description": "Free public API lookup followed by free LLM synthesis.",
+      "steps": [
+        { "type": "plugin", "route_id": "plugin_response_cache", "on_hit": "return_cached" },
+        { "type": "api_group", "route_ids": ["api_wikipedia_rest_summary", "api_duckduckgo_instant"], "mode": "first_valid_response" },
+        { "type": "llm_group", "route_ids": ["llm_openrouter_auto_free", "llm_gemma_4_31b_free", "llm_nemotron_3_5_lightning_free", "llm_local_ollama_fallback"], "mode": "ordered_failover" },
+        { "type": "plugin", "route_id": "plugin_response_cache", "action": "store_result" }
+      ]
+    }
+  },
+  "generator_agent": {
+    "enabled": true,
+    "trigger_conditions": ["no_active_route_for_capability", "all_routes_in_chain_failed_or_rate_limited"],
+    "constraints": {
+      "strict_free_only": true,
+      "no_hardcoded_secrets": true,
+      "require_dry_run_validation": true,
+      "mark_untested_routes": "unverified_or_local"
+    },
+    "output_targets": { "route_definitions": "./generated/routes_patch.json" },
+    "execute_generated_fallback": false
+  }
+}
