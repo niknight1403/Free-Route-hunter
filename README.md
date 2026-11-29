@@ -1,4 +1,7 @@
 # Free Route Hunter
+[![CI](https://github.com/niknight1403/Free-Route-hunter/actions/workflows/ci.yml/badge.svg)](https://github.com/niknight1403/Free-Route-hunter/actions/workflows/ci.yml)
+![Free Only](https://img.shields.io/badge/policy-STRICT__FREE__ONLY-brightgreen)
+![Catalog 2026-11-29](https://img.shields.io/badge/catalog-2026--11--29-blue)
 
 Ein Python-Runner für kostenlose Routenketten mit Failover, SQLite-TTL-Cache, JSON-Ausgabeprüfung und lokalem Telemetrie-Scoring.
 
