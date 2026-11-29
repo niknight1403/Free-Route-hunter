@@ -1,5 +1,15 @@
-# Workflow manuell installieren (Push blockiert wegen fehlender workflows-Permission)
+# Manueller Workflow-Import (erforderlich)
 
-1. Im GitHub Web-UI: `.github/workflows/ci.yml` erstellen und Inhalt aus `ci.yml` unten einfügen.
-2. Alternativ lokal mit PAT mit `workflows` Scope pushen.
-3. `scripts/validate_routes.py` ist bereits gepusht.
+GitHub App-Token hat keine `workflows` Permission – Workflows müssen manuell installiert werden:
+
+1. Im Web-UI: `.github/workflows/ci.yml` + `.github/workflows/catalog-refresh.yml` erstellen (Inhalt aus lokalem Checkout).
+2. Alternativ: `gh` mit PAT (Scope `workflows`) oder Owner-Push:
+   ```
+   gh auth login  # PAT mit workflows
+   git add .github/workflows/
+   git commit -m "ci: workflows"
+   git push
+   ```
+3. Danach: `Settings > Actions > Secrets > OPENROUTER_API_KEY` setzen für Live-Smoke.
+
+Bereits gepusht: `scripts/validate_routes.py`, `dependabot.yml`, Issue-Template, Badges.
