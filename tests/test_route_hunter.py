@@ -335,3 +335,78 @@ def test_context_budget_and_chunking() -> None:
     result = fit_context_window("x" * 100, target_context_tokens=5)
     assert result["truncated"] is True
     assert len(result["text"]) <= 20
+
+
+def test_production_routes_are_free_and_fallback_references_resolve() -> None:
+    config = json.loads((PROJECT_ROOT / "routes.json").read_text(encoding="utf-8"))
+    route_index = {
+        route["id"]: route
+        for category_routes in config["routes"].values()
+        for route in category_routes
+    }
+
+    assert len(route_index) == sum(len(routes) for routes in config["routes"].values())
+    for route in route_index.values():
+        assert route["cost"] == 0
+        assert route["free_only"] is True
+
+    openrouter_routes = [
+        route for route in config["routes"]["llm"] if route.get("provider") == "openrouter"
+    ]
+    assert len(openrouter_routes) >= 10
+    assert all(route["status"] == "active" for route in openrouter_routes)
+    assert all(
+        route["model"] == "openrouter/free" or route["model"].endswith(":free")
+        for route in openrouter_routes
+    )
+
+    expected_kinds = {"llm_group": "llm", "api_group": "api"}
+    for chain in config["fallback_chains"].values():
+        for step in chain["steps"]:
+            if step.get("type") in {"plugin", "mcp"} and step.get("route_id"):
+                assert step["route_id"] in route_index
+            expected_kind = expected_kinds.get(step.get("type"))
+            if expected_kind:
+                assert step["route_ids"]
+                assert all(
+                    route_index[route_id]["kind"] == expected_kind
+                    for route_id in step["route_ids"]
+                )
+
+
+@pytest.mark.parametrize(
+    ("chain_name", "api_route_id", "api_params"),
+    [
+        (
+            "weather_briefing_chain",
+            "api_open_meteo_weather",
+            {"latitude": 52.52, "longitude": 13.41, "current": "temperature_2m"},
+        ),
+        (
+            "location_lookup_chain",
+            "api_open_meteo_geocoding",
+            {"name": "Berlin", "count": 1, "language": "de"},
+        ),
+    ],
+)
+def test_added_api_chains_pass_parameters_and_synthesize(
+    tmp_path: Path,
+    chain_name: str,
+    api_route_id: str,
+    api_params: dict[str, Any],
+) -> None:
+    runner = FreeRouteHunterRunner(
+        str(PROJECT_ROOT / "routes.json"), str(tmp_path / "cache.db")
+    )
+    with (
+        patch.object(runner, "_call_api_route", return_value={"grounding": "sample data"}) as api_call,
+        patch.object(runner, "_call_llm_route", return_value="Summary from grounded data") as llm_call,
+    ):
+        result = runner.run_chain(chain_name, "Summarize this result", api_params=api_params)
+
+    assert result["output"] == "Summary from grounded data"
+    api_call.assert_called_once()
+    assert api_call.call_args.args[0]["id"] == api_route_id
+    assert api_call.call_args.args[1] == api_params
+    llm_call.assert_called_once()
+    assert "sample data" in llm_call.call_args.args[1]

@@ -10,10 +10,13 @@ Der Runner nutzt nur die Python-Standardbibliothek. Für die Tests wird `pytest`
 python route_hunter_runner.py --list-routes
 python route_hunter_runner.py "Fasse die wichtigsten Punkte zusammen" --chain default_reasoning_chain
 python route_hunter_runner.py "Recherchiere Ada Lovelace" --chain research_and_grounding_chain --api-params '{"title":"Ada Lovelace","q":"Ada Lovelace"}'
+python route_hunter_runner.py "Fasse das Wetter kurz zusammen" --chain weather_briefing_chain --api-params '{"latitude":52.52,"longitude":13.41,"current":"temperature_2m,precipitation,wind_speed_10m"}'
 python -m pytest -q
 ```
 
-OpenRouter ist optional und benötigt `OPENROUTER_API_KEY` in der lokalen Umgebung. Der Runner verwendet ausschließlich `openrouter/free` oder explizit mit `:free` markierte Modelle. Der vorhandene `API_KEY` wird nicht verwendet. Provider-Kontingente können sich ändern; die RPM/RPD-Werte in `routes.json` sind lokale Schutzlimits, keine Garantie des Providers.
+OpenRouter ist optional und benötigt `OPENROUTER_API_KEY` in der lokalen Umgebung. Der Runner verwendet ausschließlich `openrouter/free` oder explizit mit `:free` markierte Modelle. Der vorhandene `API_KEY` wird nicht verwendet. `routes.json` enthält einen am 29.11.2026 geprüften Katalog-Snapshot der kostenlosen Chat-Completion-Modelle; OpenRouter aktualisiert Preise und Verfügbarkeit laufend. Die 20-RPM-Grenze wird lokal pro Prozess angewendet. Die dokumentierte Tagesquote (50 Anfragen beziehungsweise bis zu 1.000 nach Erreichen der Credit-Schwelle) wird von OpenRouter durchgesetzt, nicht lokal; sie ist keine Verfügbarkeitsgarantie.
+
+Für die Geocodierung gib einen Ortsnamen über `api_params` an, zum Beispiel: `python route_hunter_runner.py "Finde Berlin" --chain location_lookup_chain --api-params '{"name":"Berlin","count":1,"language":"de"}'`.
 
 ## Route-Sicherheit
 

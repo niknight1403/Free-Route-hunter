@@ -2,11 +2,14 @@
   "$schema": "https://free-route-hunter.local/schemas/routes-v1.json",
   "meta": {
     "name": "Free Route Hunter",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "policy": "STRICT_FREE_ONLY",
     "currency": "EUR",
     "max_cost_per_request": 0,
-    "quota_notice": "Provider free-tier limits change. rpm_limit and rpd_limit below are local safety caps, not provider guarantees.",
+    "catalog_checked_at": "2026-11-29",
+    "catalog_source": "https://openrouter.ai/api/v1/models?endpoints=%2Fapi%2Fv1%2Fchat%2Fcompletions&max_price=0",
+    "catalog_filter": "prompt and completion prices are zero; text output; Chat Completions supported",
+    "quota_notice": "Provider quotas and catalog availability change. OpenRouter daily limits are provider-enforced; local RPM limits are per process.",
     "self_optimization": {
       "enabled": true,
       "scoring_weights": {
@@ -33,19 +36,18 @@
     "profiles": {
       "openrouter_free_tier": {
         "rpm_limit": 20,
-        "rpd_limit": 50,
-        "safety_margin_pct": 15
+        "rpd_limit_reference": 50,
+        "rpd_limit_reference_after_credit_threshold": 1000,
+        "safety_margin_pct": 15,
+        "daily_limit_enforced_by": "provider"
       },
       "public_api_polite": {
         "rpm_limit": 30,
-        "rpd_limit": 1000,
         "min_interval_ms": 250
       },
       "local_mcp_and_plugin": {
         "rpm_limit": 120,
-        "rpd_limit": 5000,
-        "max_concurrent_calls": 4,
-        "timeout_ms": 15000
+        "min_interval_ms": 0
       }
     }
   },
@@ -59,7 +61,8 @@
         "endpoint": "https://openrouter.ai/api/v1/chat/completions",
         "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
         "model": "openrouter/free",
-        "capabilities": ["general", "reasoning", "coding", "tool_calling"],
+        "context_window": 200000,
+        "capabilities": ["general", "reasoning", "coding", "tool_calling", "structured_output"],
         "cost": 0,
         "free_only": true,
         "rate_limit_profile": "openrouter_free_tier",
@@ -68,36 +71,174 @@
         "status": "active"
       },
       {
-        "id": "llm_gemma_4_31b_free",
-        "label": "Gemma free model candidate",
-        "kind": "llm",
-        "provider": "openrouter",
-        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
-        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
-        "model": "google/gemma-4-31b-it:free",
-        "capabilities": ["reasoning", "coding", "structured_output"],
-        "cost": 0,
-        "free_only": true,
-        "rate_limit_profile": "openrouter_free_tier",
-        "timeout_ms": 35000,
-        "priority": 2,
-        "status": "unverified"
-      },
-      {
         "id": "llm_nemotron_3_5_lightning_free",
-        "label": "Nemotron free model candidate",
+        "label": "NVIDIA Nemotron 3.5 Lightning (Free)",
         "kind": "llm",
         "provider": "openrouter",
         "endpoint": "https://openrouter.ai/api/v1/chat/completions",
         "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
         "model": "nvidia/nemotron-3.5-lightning:free",
-        "capabilities": ["general", "agents", "long_context"],
+        "context_window": 1000000,
+        "capabilities": ["general", "reasoning", "tool_calling"],
         "cost": 0,
         "free_only": true,
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 30000,
+        "priority": 2,
+        "status": "active"
+      },
+      {
+        "id": "llm_gemma_4_31b_free",
+        "label": "Google Gemma 4 31B Instruct (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "google/gemma-4-31b-it:free",
+        "context_window": 262144,
+        "capabilities": ["general", "reasoning", "tool_calling"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 35000,
         "priority": 3,
-        "status": "unverified"
+        "status": "active"
+      },
+      {
+        "id": "llm_ernie_5_5_flash_preview_free",
+        "label": "Baidu ERNIE 5.5 Flash Preview (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "baidu/ernie-5.5-flash-preview:free",
+        "context_window": 1024000,
+        "capabilities": ["general", "reasoning", "tool_calling", "structured_output"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 35000,
+        "priority": 4,
+        "status": "active"
+      },
+      {
+        "id": "llm_nemotron_3_5_super_vl_free",
+        "label": "NVIDIA Nemotron 3.5 Super VL (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "context_window": 1000000,
+        "capabilities": ["general", "reasoning", "tool_calling", "structured_output"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 35000,
+        "priority": 5,
+        "status": "active"
+      },
+      {
+        "id": "llm_nemotron_3_ultra_free",
+        "label": "NVIDIA Nemotron 3 Ultra 550B (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "context_window": 1000000,
+        "capabilities": ["general", "reasoning", "tool_calling"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 45000,
+        "priority": 6,
+        "status": "active"
+      },
+      {
+        "id": "llm_gemma_4_26b_free",
+        "label": "Google Gemma 4 26B A4B (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "google/gemma-4-26b-a4b-it:free",
+        "context_window": 262144,
+        "capabilities": ["general", "reasoning", "tool_calling"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 35000,
+        "priority": 7,
+        "status": "active"
+      },
+      {
+        "id": "llm_nemotron_3_nano_omni_free",
+        "label": "NVIDIA Nemotron 3 Nano Omni Reasoning (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+        "context_window": 256000,
+        "capabilities": ["general", "reasoning", "tool_calling"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 35000,
+        "priority": 8,
+        "status": "active"
+      },
+      {
+        "id": "llm_particle_1_free",
+        "label": "Particle AI Particle-1 (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "particle-ai/particle-1:free",
+        "context_window": 1048576,
+        "capabilities": ["general", "reasoning", "tool_calling", "structured_output"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 35000,
+        "priority": 9,
+        "status": "active"
+      },
+      {
+        "id": "llm_liquid_lfm_3_1_7b_free",
+        "label": "LiquidAI LFM3 1.7B (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "liquid/lfm-3-1.7b:free",
+        "context_window": 262144,
+        "capabilities": ["general", "reasoning", "tool_calling", "structured_output"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 30000,
+        "priority": 10,
+        "status": "active"
+      },
+      {
+        "id": "llm_recursive_flint_v1_free",
+        "label": "Recursive Flint v1.0 (Free)",
+        "kind": "llm",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "auth": { "type": "bearer", "env_var": "OPENROUTER_API_KEY" },
+        "model": "recursive/flint-v1.0:free",
+        "context_window": 262144,
+        "capabilities": ["general", "reasoning", "tool_calling"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "openrouter_free_tier",
+        "timeout_ms": 30000,
+        "priority": 11,
+        "status": "active"
       },
       {
         "id": "llm_local_ollama_fallback",
@@ -107,12 +248,13 @@
         "endpoint": "http://127.0.0.1:11434/api/chat",
         "auth": { "type": "none" },
         "model": "${LOCAL_FREE_MODEL:-qwen2.5:7b}",
+        "context_window": 32768,
         "capabilities": ["general", "coding", "offline_fallback"],
         "cost": 0,
         "free_only": true,
         "rate_limit_profile": "local_mcp_and_plugin",
         "timeout_ms": 45000,
-        "priority": 4,
+        "priority": 12,
         "status": "unverified_or_local"
       }
     ],
@@ -124,7 +266,22 @@
         "method": "GET",
         "endpoint": "https://api.open-meteo.com/v1/forecast",
         "auth": { "type": "none" },
-        "capabilities": ["weather", "forecast"],
+        "capabilities": ["weather", "forecast", "current_conditions"],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "public_api_polite",
+        "timeout_ms": 12000,
+        "priority": 1,
+        "status": "active"
+      },
+      {
+        "id": "api_open_meteo_geocoding",
+        "label": "Open-Meteo geocoding",
+        "kind": "api",
+        "method": "GET",
+        "endpoint": "https://geocoding-api.open-meteo.com/v1/search",
+        "auth": { "type": "none" },
+        "capabilities": ["geocoding", "location_search"],
         "cost": 0,
         "free_only": true,
         "rate_limit_profile": "public_api_polite",
@@ -242,21 +399,107 @@
   },
   "fallback_chains": {
     "default_reasoning_chain": {
-      "description": "Cache, context budget, then free LLM routes with failover.",
+      "description": "Cache, context-budget protection, current free OpenRouter models, then local Ollama fallback.",
       "steps": [
         { "type": "plugin", "route_id": "plugin_response_cache", "on_hit": "return_cached" },
         { "type": "plugin", "route_id": "plugin_context_chunker", "target_context_tokens": 120000 },
-        { "type": "llm_group", "route_ids": ["llm_openrouter_auto_free", "llm_gemma_4_31b_free", "llm_nemotron_3_5_lightning_free", "llm_local_ollama_fallback"], "mode": "ordered_failover" },
+        {
+          "type": "llm_group",
+          "route_ids": [
+            "llm_openrouter_auto_free",
+            "llm_nemotron_3_5_lightning_free",
+            "llm_gemma_4_31b_free",
+            "llm_ernie_5_5_flash_preview_free",
+            "llm_nemotron_3_5_super_vl_free",
+            "llm_nemotron_3_ultra_free",
+            "llm_gemma_4_26b_free",
+            "llm_nemotron_3_nano_omni_free",
+            "llm_particle_1_free",
+            "llm_liquid_lfm_3_1_7b_free",
+            "llm_recursive_flint_v1_free",
+            "llm_local_ollama_fallback"
+          ],
+          "mode": "ordered_failover"
+        },
         { "type": "plugin", "route_id": "plugin_json_schema_validator", "on_fail": "retry_with_repair_prompt" },
         { "type": "plugin", "route_id": "plugin_response_cache", "action": "store_result" }
       ]
     },
     "research_and_grounding_chain": {
-      "description": "Free public API lookup followed by free LLM synthesis.",
+      "description": "Public Wikipedia and DuckDuckGo context followed by free LLM synthesis.",
       "steps": [
         { "type": "plugin", "route_id": "plugin_response_cache", "on_hit": "return_cached" },
         { "type": "api_group", "route_ids": ["api_wikipedia_rest_summary", "api_duckduckgo_instant"], "mode": "first_valid_response" },
-        { "type": "llm_group", "route_ids": ["llm_openrouter_auto_free", "llm_gemma_4_31b_free", "llm_nemotron_3_5_lightning_free", "llm_local_ollama_fallback"], "mode": "ordered_failover" },
+        {
+          "type": "llm_group",
+          "route_ids": [
+            "llm_openrouter_auto_free",
+            "llm_nemotron_3_5_lightning_free",
+            "llm_gemma_4_31b_free",
+            "llm_ernie_5_5_flash_preview_free",
+            "llm_nemotron_3_5_super_vl_free",
+            "llm_nemotron_3_ultra_free",
+            "llm_gemma_4_26b_free",
+            "llm_nemotron_3_nano_omni_free",
+            "llm_particle_1_free",
+            "llm_liquid_lfm_3_1_7b_free",
+            "llm_recursive_flint_v1_free",
+            "llm_local_ollama_fallback"
+          ],
+          "mode": "ordered_failover"
+        },
+        { "type": "plugin", "route_id": "plugin_response_cache", "action": "store_result" }
+      ]
+    },
+    "weather_briefing_chain": {
+      "description": "Open-Meteo forecast data synthesized by a free LLM. Pass latitude and longitude through api_params.",
+      "steps": [
+        { "type": "plugin", "route_id": "plugin_response_cache", "on_hit": "return_cached" },
+        { "type": "api_group", "route_ids": ["api_open_meteo_weather"], "mode": "first_valid_response" },
+        {
+          "type": "llm_group",
+          "route_ids": [
+            "llm_openrouter_auto_free",
+            "llm_nemotron_3_5_lightning_free",
+            "llm_gemma_4_31b_free",
+            "llm_ernie_5_5_flash_preview_free",
+            "llm_nemotron_3_5_super_vl_free",
+            "llm_nemotron_3_ultra_free",
+            "llm_gemma_4_26b_free",
+            "llm_nemotron_3_nano_omni_free",
+            "llm_particle_1_free",
+            "llm_liquid_lfm_3_1_7b_free",
+            "llm_recursive_flint_v1_free",
+            "llm_local_ollama_fallback"
+          ],
+          "mode": "ordered_failover"
+        },
+        { "type": "plugin", "route_id": "plugin_response_cache", "action": "store_result" }
+      ]
+    },
+    "location_lookup_chain": {
+      "description": "Open-Meteo geocoding results synthesized by a free LLM. Pass a location name through api_params.",
+      "steps": [
+        { "type": "plugin", "route_id": "plugin_response_cache", "on_hit": "return_cached" },
+        { "type": "api_group", "route_ids": ["api_open_meteo_geocoding"], "mode": "first_valid_response" },
+        {
+          "type": "llm_group",
+          "route_ids": [
+            "llm_openrouter_auto_free",
+            "llm_nemotron_3_5_lightning_free",
+            "llm_gemma_4_31b_free",
+            "llm_ernie_5_5_flash_preview_free",
+            "llm_nemotron_3_5_super_vl_free",
+            "llm_nemotron_3_ultra_free",
+            "llm_gemma_4_26b_free",
+            "llm_nemotron_3_nano_omni_free",
+            "llm_particle_1_free",
+            "llm_liquid_lfm_3_1_7b_free",
+            "llm_recursive_flint_v1_free",
+            "llm_local_ollama_fallback"
+          ],
+          "mode": "ordered_failover"
+        },
         { "type": "plugin", "route_id": "plugin_response_cache", "action": "store_result" }
       ]
     }
