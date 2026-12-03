@@ -1,4 +1,13 @@
 FROM python:3.11-slim
-COPY . /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-CMD ["python","route_hunter_runner.py","--list-routes"]
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt \
+    && groupadd --system --gid 10001 router \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home router \
+    && mkdir -p /app/data \
+    && chown router:router /app/data
+COPY . ./
+USER router
+EXPOSE 8787
+CMD ["python", "route_hunter_runner.py", "--serve"]

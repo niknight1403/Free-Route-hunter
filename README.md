@@ -34,3 +34,11 @@ OpenRouter ist optional und benötigt `OPENROUTER_API_KEY` in der lokalen Umgebu
 ## Tests
 
 `pytest -v` ohne Netzwerk; externe Routen brauchen Provider-Kontingente.
+
+## OpenAI-kompatibler Router (2.1)
+
+`python route_hunter_runner.py --serve` startet das zentrale Routing für
+Agentforge2 und BYOK-Frontends. Die [Anleitung](docs/unified-routing.md)
+enthält den sicheren lokalen Start, Compose, LiteLLM, den Free-only-Header und
+die ausdrücklich zu aktivierende Prepaid-Reserve. Die bestehenden CLI-Ketten
+bleiben strikt kostenlos und verwenden keine Prepaid-Routen.

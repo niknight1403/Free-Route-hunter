@@ -1,0 +1,472 @@
+"""Bounded OpenAI-compatible ingress; the legacy free-only CLI stays independent."""
+from __future__ import annotations
+
+import hmac
+import json
+import ipaddress
+import math
+import os
+import re
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BASES = {
+    'groq': 'https://api.groq.com/openai/v1',
+    'cerebras': 'https://api.cerebras.ai/v1',
+    'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
+    'openrouter': 'https://openrouter.ai/api/v1',
+    'nanogpt': 'https://api.nano-gpt.com/api/v1',
+    'venice': 'https://api.venice.ai/api/v1',
+}
+TYPE_STAGE = {
+    1: {'groq': 'free_tier', 'cerebras': 'free_tier', 'google': 'free_tier', 'openrouter': 'aggregator'},
+    2: {'ollama': 'ollama_local'},
+    3: {'openrouter': 'aggregator', 'nanogpt': 'aggregator', 'venice': 'aggregator'},
+}
+ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
+ENV = re.compile(r'^[A-Z][A-Z0-9_]{0,95}$')
+MAX_BODY = 262_144
+MAX_RESPONSE = 2_000_000
+ALIASES = ('auto', 'free', 'local')
+
+
+class HTTPProblem(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status, self.code = status, code
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _loopback(host):
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _limit(env, name, default, low, high):
+    raw = env.get(name) or str(default)
+    if not isinstance(raw, str) or not re.fullmatch(r'[0-9]{1,14}', raw):
+        raise ValueError(f'Invalid integer: {name}')
+    n = int(raw)
+    if not low <= n <= high:
+        raise ValueError(f'Out of range: {name}')
+    return n
+
+
+def _ollama_base(raw):
+    p = urllib.parse.urlsplit(raw)
+    if p.scheme not in ('http', 'https') or not p.hostname or p.username or p.password or p.query or p.fragment:
+        raise ValueError('Invalid OLLAMA_BASE_URL')
+    if not (_loopback(p.hostname) or p.hostname in ('ollama', 'host.docker.internal')):
+        # Local or explicitly private numeric host; do not send private-scope prompts to public DNS.
+        try:
+            ip = ipaddress.ip_address(p.hostname)
+        except ValueError:
+            raise ValueError('Ollama host must be loopback, a private IP, ollama or host.docker.internal') from None
+        if not ip.is_private or ip.is_unspecified or ip.is_link_local:
+            raise ValueError('Ollama host must be private')
+    if p.path.rstrip('/') not in ('', '/v1'):
+        raise ValueError('OLLAMA_BASE_URL path must be empty or /v1')
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, '/v1', '', ''))
+
+
+def _reject_constant(_):
+    raise ValueError('Non-JSON numeric constant')
+
+
+def http_json(url, payload, token, timeout):
+    # No redirect and no ambient proxy for private Ollama requests (or BYOK traffic).
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    headers = {'Accept': 'application/json', 'User-Agent': 'FreeRouteHunter/2.1'}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
+        headers['Content-Type'] = 'application/json'
+    try:
+        with opener.open(urllib.request.Request(url, data=data, headers=headers), timeout=timeout) as response:
+            raw = response.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                return 502, None, None
+            try:
+                return response.status, json.loads(raw, parse_constant=_reject_constant), None
+            except (ValueError, UnicodeError, RecursionError):
+                return 502, None, None
+    except urllib.error.HTTPError as error:
+        return error.code, None, error.headers.get('Retry-After') if error.headers else None
+    except (OSError, ValueError):
+        return 599, None, None
+
+
+def _retry_after(raw):
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        try:
+            seconds = (parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            seconds = 0
+    return min(3600, max(0, seconds)) if math.isfinite(seconds) else 0
+
+
+class Budget:
+    """Atomic daily upper-bound reservations. No refund on retry or ambiguous delivery."""
+    def __init__(self, path, limit):
+        self.path, self.limit = path, limit
+        with sqlite3.connect(path, timeout=5) as conn:
+            conn.execute('CREATE TABLE IF NOT EXISTS router_reservations (day TEXT PRIMARY KEY, micro_usd INTEGER NOT NULL)')
+
+    def reserve(self, amount):
+        if not 0 < amount <= self.limit:
+            return False
+        day = datetime.now(timezone.utc).date().isoformat()
+        with sqlite3.connect(self.path, timeout=5) as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute('SELECT micro_usd FROM router_reservations WHERE day=?', (day,)).fetchone()
+            if (row[0] if row else 0) + amount > self.limit:
+                return False
+            conn.execute('INSERT INTO router_reservations VALUES (?,?) ON CONFLICT(day) DO UPDATE SET micro_usd=micro_usd+excluded.micro_usd',
+                         (day, amount))
+            return True
+
+
+class UnifiedRouter:
+    def __init__(self, config, db_path, *, env=None, transport=http_json, monotonic=time.monotonic):
+        self.env = os.environ if env is None else env
+        self.transport, self.mono = transport, monotonic
+        self.key = self.env.get('MASTER_ROUTER_KEY', '')
+        self.keyless = self.env.get('ROUTER_ALLOW_UNAUTHENTICATED_LOCALHOST') == 'true'
+        self.prepaid = self.env.get('ROUTER_ENABLE_PREPAID') == 'true'
+        self.confirmed_cloud = self.env.get('ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED') == 'true'
+        self.ollama = _ollama_base(self.env.get('OLLAMA_BASE_URL') or 'http://127.0.0.1:11434')
+        self.deadline = _limit(self.env, 'ROUTER_REQUEST_DEADLINE_S', 75, 4, 240)
+        self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
+        self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
+        self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000))
+        if self.prepaid and self.budget.limit == 0:
+            raise ValueError('Prepaid requires a positive ROUTER_DAILY_BUDGET_MICRO_USD')
+        self.routes = {}
+        self.states = {}
+        self.active = None
+        self.catalog = ()
+        self.catalog_at = float('-inf')
+        self.lock = threading.RLock()
+        self.slots = threading.BoundedSemaphore(_limit(self.env, 'ROUTER_MAX_INFLIGHT', 4, 1, 32))
+        rows = config.get('unified_proxy', {}).get('routes', [])
+        if not isinstance(rows, list) or not rows or len(rows) > 40:
+            raise ValueError('unified_proxy.routes must contain 1–40 routes')
+        for src in rows:
+            if not isinstance(src, dict):
+                raise ValueError('Proxy route must be an object')
+            r = dict(src)
+            id_, p, stage, model = (r.get(k) for k in ('id', 'provider', 'stage', 'model'))
+            if (not isinstance(id_, str) or not ID.fullmatch(id_) or id_ in self.routes or id_ in ALIASES or
+                    type(stage) is not int or stage not in TYPE_STAGE or not isinstance(p, str) or p not in TYPE_STAGE[stage] or
+                    TYPE_STAGE[stage][p] != r.get('provider_type') or
+                    r.get('cost_tier') != ('prepaid_payg' if stage == 3 else 'free') or
+                    not isinstance(model, str) or (model and not ID.fullmatch(model))):
+                raise ValueError('Invalid proxy route metadata')
+            if p != 'ollama' and not ENV.fullmatch(str(r.get('key_env', ''))):
+                raise ValueError('Invalid BYOK environment name')
+            if stage == 1 and p == 'openrouter' and not (model == 'openrouter/free' or model.endswith(':free')):
+                raise ValueError('OpenRouter free stage must use an explicitly free model')
+            if stage < 3 and not model:
+                raise ValueError('A zero-cost route needs a model')
+            if stage == 3:
+                prefix = str(r.get('price_env_prefix', ''))
+                if not ENV.fullmatch(prefix):
+                    raise ValueError('Invalid price environment prefix')
+                r['input_price'] = _limit(self.env, prefix+'_PRICE_INPUT_MICRO_USD_PER_MTOK', 0, 0, 10**12)
+                r['output_price'] = _limit(self.env, prefix+'_PRICE_OUTPUT_MICRO_USD_PER_MTOK', 0, 0, 10**12)
+            self.routes[id_] = r
+
+    def _configured(self, r):
+        if r['stage'] == 3 and not (self.prepaid and r['input_price'] and r['output_price']):
+            return False
+        if r['stage'] == 1 and r['provider'] != 'openrouter' and not self.confirmed_cloud:
+            return False
+        return bool(r['model'] and (r['provider'] == 'ollama' or self.env.get(r['key_env'])))
+
+    def authorized(self, value, peer):
+        if self.key:
+            return hmac.compare_digest(str(value).encode(), ('Bearer '+self.key).encode())
+        return self.keyless and _loopback(peer)
+
+    def _public(self, r, latency=None):
+        return {'id': r['id'], 'provider': r['provider'], 'stage': r['stage'], 'costTier': r['cost_tier'],
+                'local': r['stage'] == 2, 'latencyMs': latency}
+
+    def health(self):
+        with self.lock:
+            stages = []
+            for stage, name in ((1,'cloud_free'),(2,'ollama_local'),(3,'prepaid')):
+                count = sum(self._configured(r) and self._available(r) for r in self.routes.values() if r['stage'] == stage)
+                stages.append({'stage': stage, 'name': name, 'ready': bool(count), 'readyCount': count})
+            return {'ok': True, 'activeRoute': self.active, 'stages': stages, 'prepaidEnabled': self.prepaid}
+
+    def _available(self, r):
+        return self.mono() >= self.states.get(r['id'], (0, 0, 0))[1]
+
+    def _discovery(self):
+        if not self.env.get('OPENROUTER_API_KEY'):
+            return ()
+        with self.lock:
+            if self.mono() - self.catalog_at < 900:
+                return self.catalog
+            self.catalog_at = self.mono()
+        status, response, _ = self.transport(BASES['openrouter']+'/models?max_price=0', None, '', 4)
+        if status != 200 or not isinstance(response, dict) or not isinstance(response.get('data'), list):
+            return self.catalog
+        ids = []
+        for m in response['data'][:2000]:
+            if not isinstance(m, dict):
+                continue
+            model, pricing, arch = m.get('id'), m.get('pricing'), m.get('architecture')
+            if not isinstance(model,str) or not ID.fullmatch(model) or not model.endswith(':free'):
+                continue
+            if not isinstance(pricing,dict) or not isinstance(arch,dict) or 'text' not in (arch.get('output_modalities') or []):
+                continue
+            try:
+                if not all(float(pricing[k]) == 0 for k in ('prompt','completion')):
+                    continue
+            except (KeyError, ValueError, TypeError):
+                continue
+            ids.append(model)
+        with self.lock:
+            self.catalog = tuple(sorted(set(ids))[:50])
+        return self.catalog
+
+    def models(self, free_only=False):
+        items = [(i, 'route-hunter') for i in ALIASES]
+        items += [(r['id'], r['provider']) for r in self.routes.values()
+                  if self._configured(r) and (not free_only or r['stage'] != 3)]
+        items += [(model, 'openrouter') for model in self._discovery()]
+        return {'object':'list','data':[{'id':i,'object':'model','created':0,'owned_by':p} for i,p in items]}
+
+    def _candidates(self, alias, free_only):
+        if alias in ALIASES:
+            rows = list(self.routes.values())
+        elif alias in self.routes:
+            rows = [self.routes[alias]]
+        elif alias.endswith(':free') and alias in self._discovery():
+            rows = [{'id':alias, 'model':alias, 'provider':'openrouter','key_env':'OPENROUTER_API_KEY','stage':1,'cost_tier':'free'}]
+        else:
+            raise HTTPProblem(404,'model_not_found')
+        with self.lock:
+            rows = [r for r in rows if self._configured(r) and
+                    (alias != 'local' or r['stage']==2) and
+                    (r['stage']!=3 or not (free_only or alias in ('free','local')))]
+            return sorted(rows, key=lambda r: (r['stage'], self.states.get(r['id'], (0,0,0))[0],
+                                                self.states.get(r['id'], (0,0,0))[2] or 2_000))
+
+    def _record(self, r, success, latency, status=200, retry=None):
+        id_ = r['id']
+        with self.lock:
+            fails, cooldown, ema = self.states.get(id_,(0,0,0))
+            if success:
+                self.states[id_] = (0, 0, ema*.7+latency*.3 if ema else latency)
+                self.active=self._public(r, round(latency))
+            else:
+                fails += 1
+                cooldown_s = max(60, _retry_after(retry)) if status == 429 else (
+                    max(20, _retry_after(retry)) if status == 503 else (min(180, 2**min(fails,7)) if fails>=2 else 0))
+                self.states[id_] = (fails, max(cooldown,self.mono()+cooldown_s), ema)
+
+    def _payload(self, request):
+        if not isinstance(request, dict):
+            raise HTTPProblem(400, 'invalid_request')
+        alias = request.get('model','auto')
+        messages = request.get('messages')
+        stream = request.get('stream', False)
+        if not isinstance(alias,str) or not ID.fullmatch(alias) or type(stream) is not bool:
+            raise HTTPProblem(400,'invalid_model_or_stream')
+        if not isinstance(messages,list) or not 1<=len(messages)<=100 or not all(
+            isinstance(m,dict) and m.get('role') in ('system','developer','user','assistant','tool') and
+            (m.get('content') is None or isinstance(m.get('content'),(str,list))) for m in messages):
+            raise HTTPProblem(400, 'invalid_messages')
+        # Strip arbitrary user-selected endpoints, provider overrides, routing plugins, and pricing options.
+        allowed = ('messages','tools','tool_choice','response_format','temperature','top_p','stop','seed','parallel_tool_calls')
+        payload = {k:request[k] for k in allowed if k in request}
+        if 'tools' in payload and (not isinstance(payload['tools'],list) or len(payload['tools'])>30 or not all(
+                isinstance(t,dict) and t.get('type')=='function' and isinstance(t.get('function'),dict)
+                for t in payload['tools'])):
+            raise HTTPProblem(400, 'only_function_tools_supported')
+        if 'n' in request and request['n'] != 1:
+            raise HTTPProblem(400, 'one_choice_required')
+        size = request.get('max_completion_tokens',request.get('max_tokens',self.max_output))
+        if type(size) is not int or size < 1:
+            raise HTTPProblem(400,'invalid_max_tokens')
+        payload['max_tokens'] = min(size,self.max_output)
+        payload['stream'] = False
+        return alias, payload, stream
+
+    def _reserve(self, r, payload):
+        # Conservative UTF-8 byte upper bound + protocol allowance; no media/tool calls on prepaid.
+        if payload.get('response_format', {'type':'text'}) not in ({'type':'text'}, {'type':'json_object'}):
+            return False
+        if set(payload)-{'messages','temperature','top_p','stop','seed','max_tokens','stream','response_format'} or any(
+                not isinstance(m.get('content'),str) or set(m)-{'role','content'} for m in payload['messages']):
+            return False
+        bound = 1024 + len(json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')) + 64*len(payload['messages'])
+        if bound > self.max_paid_input:
+            return False
+        charge = (bound*r['input_price'] + payload['max_tokens']*r['output_price'] + 999_999)//1_000_000
+        return self.budget.reserve(charge)
+
+    def chat(self, request, free_only=False):
+        alias, payload, stream = self._payload(request)
+        if not self.slots.acquire(blocking=False):
+            raise HTTPProblem(503,'router_busy')
+        try:
+            deadline=self.mono()+self.deadline
+            for r in self._candidates(alias,free_only):
+                remaining=deadline-self.mono()
+                if remaining<=0:
+                    break
+                with self.lock:
+                    if not self._available(r):
+                        continue
+                stage = r['stage']
+                if stage==3 and not self._reserve(r,payload):
+                    continue
+                base = self.ollama if stage==2 else BASES[r['provider']]
+                token = '' if stage==2 else self.env[r['key_env']]
+                wire = {**payload,'model':r['model']}
+                if r['provider']=='openrouter' and stage==1:
+                    wire['provider']={'max_price': {'prompt':0, 'completion':0}}
+                start=self.mono()
+                status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else 6 if stage==1 else 9))
+                if status in (403,451) or (status==402 and stage==3):
+                    # Do not retry a possibly billed/blocked request or evade an explicit upstream restriction.
+                    self._record(r,False,(self.mono()-start)*1000,status,retry)
+                    raise HTTPProblem(status,'upstream_denied_request')
+                choices = response.get('choices') if isinstance(response,dict) else None
+                if status==200 and isinstance(choices,list) and choices and isinstance(choices[0],dict):
+                    msg = choices[0].get('message')
+                    if isinstance(msg,dict) and ((isinstance(msg.get('content'),str) and msg['content'].strip()) or
+                                                (isinstance(msg.get('tool_calls'),list) and msg['tool_calls'])):
+                        elapsed=(self.mono()-start)*1000
+                        self._record(r,True,elapsed)
+                        return response,self._public(r,round(elapsed)),stream
+                self._record(r,False,(self.mono()-start)*1000,status,retry)
+            raise HTTPProblem(503,'no_eligible_route')
+        finally:
+            self.slots.release()
+
+
+class RouterHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    def __init__(self, address, router):
+        host, _ = address
+        if not router.key and (not router.keyless or not _loopback(host)):
+            raise ValueError('Set MASTER_ROUTER_KEY or explicitly allow loopback-only mode')
+        self.router = router
+        super().__init__(address, Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'FreeRouteHunter/2.1'
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(20)
+
+    def log_message(self, *_):
+        # No request paths, messages, credentials, or raw provider errors in logs.
+        pass
+
+    def _headers(self,status,size,content_type='application/json',route=None):
+        self.send_response(status)
+        self.send_header('Content-Type',content_type)
+        self.send_header('Content-Length',str(size))
+        self.send_header('Cache-Control','no-store')
+        if route:
+            self.send_header('X-Route-Hunter-Provider',route['provider'])
+            self.send_header('X-Route-Hunter-Cost-Tier',route['costTier'])
+            self.send_header('X-Route-Hunter-Stage',str(route['stage']))
+        self.end_headers()
+
+    def _json(self, status, payload, route=None):
+        b=json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+        self._headers(status,len(b),route=route)
+        self.wfile.write(b)
+
+    def _sse(self, response, route, include_usage):
+        choice=response['choices'][0]
+        msg=choice['message']
+        root={k:response[k] for k in ('id','created','model') if k in response}
+        root['object']='chat.completion.chunk'
+        deltas=[{'role':'assistant'}]
+        if msg.get('content') is not None:
+            deltas.append({'content':msg['content']})
+        if msg.get('tool_calls'):
+            deltas.append({'tool_calls':[dict(t,index=i) for i,t in enumerate(msg['tool_calls']) if isinstance(t,dict)]})
+        chunks=[{**root,'choices':[{'index':0,'delta':d,'finish_reason':None}]} for d in deltas]
+        chunks.append({**root,'choices':[{'index':0,'delta':{},'finish_reason':choice.get('finish_reason') or 'stop'}]})
+        if include_usage and isinstance(response.get('usage'),dict):
+            chunks.append({**root,'choices':[],'usage':response['usage']})
+        body=(''.join('data: '+json.dumps(c,ensure_ascii=False,separators=(',',':'),allow_nan=False)+'\n\n' for c in chunks)+'data: [DONE]\n\n').encode()
+        self._headers(200,len(body),'text/event-stream; charset=utf-8',route)
+        self.wfile.write(body)
+
+    def _run(self, method):
+        try:
+            router=self.server.router
+            if not router.authorized(self.headers.get('Authorization',''),self.client_address[0]):
+                raise HTTPProblem(401,'unauthorized')
+            free_only=self.headers.get('X-Route-Hunter-Free-Only')=='1'
+            if method=='GET' and self.path=='/health':
+                self._json(200,router.health())
+            elif method=='GET' and self.path=='/v1/models':
+                self._json(200,router.models(free_only))
+            elif method=='POST' and self.path=='/v1/chat/completions':
+                n=self.headers.get('Content-Length','')
+                if self.headers.get('Transfer-Encoding') or not re.fullmatch(r'[0-9]{1,8}',n):
+                    raise HTTPProblem(411,'content_length_required')
+                if int(n)>MAX_BODY:
+                    raise HTTPProblem(413,'request_too_large')
+                try:
+                    body=json.loads(self.rfile.read(int(n)),parse_constant=_reject_constant)
+                except (ValueError, UnicodeError, RecursionError):
+                    raise HTTPProblem(400,'invalid_json') from None
+                payload,route,stream=router.chat(body,free_only)
+                opts=body.get('stream_options')
+                if stream:
+                    self._sse(payload,route,isinstance(opts,dict) and opts.get('include_usage') is True)
+                else:
+                    self._json(200,payload,route)
+            else:
+                raise HTTPProblem(404,'not_found')
+        except HTTPProblem as e:
+            self._json(e.status,{'error':{'message':e.code,'type':'router_error','code':e.code}})
+        except (TimeoutError, BrokenPipeError, ConnectionResetError):
+            return
+        except (ValueError, sqlite3.Error, RecursionError):
+            self._json(503,{'error':{'message':'router_unavailable','type':'router_error','code':'router_unavailable'}})
+
+    def do_GET(self):
+        self._run('GET')
+
+    def do_POST(self):
+        self._run('POST')
+
+
+def serve(config, db_path):
+    router=UnifiedRouter(config,db_path)
+    port=_limit(router.env,'ROUTER_PORT',8787,1,65535)
+    with RouterHTTPServer((router.env.get('ROUTER_HOST','127.0.0.1'),port),router) as server:
+        server.serve_forever()

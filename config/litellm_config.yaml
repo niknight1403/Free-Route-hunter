@@ -1,0 +1,27 @@
+# Compatibility shim only. All selection, circuit breaking and budget ownership
+# stay upstream in Free Route Hunter; do not add direct paid provider models here.
+model_list:
+  - model_name: auto
+    litellm_params:
+      model: openai/auto
+      api_base: os.environ/FREE_ROUTE_HUNTER_API_BASE
+      api_key: os.environ/MASTER_ROUTER_KEY
+  - model_name: free
+    litellm_params:
+      model: openai/free
+      api_base: os.environ/FREE_ROUTE_HUNTER_API_BASE
+      api_key: os.environ/MASTER_ROUTER_KEY
+  - model_name: local
+    litellm_params:
+      model: openai/local
+      api_base: os.environ/FREE_ROUTE_HUNTER_API_BASE
+      api_key: os.environ/MASTER_ROUTER_KEY
+
+router_settings:
+  num_retries: 0
+
+litellm_settings:
+  turn_off_message_logging: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

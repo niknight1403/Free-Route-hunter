@@ -928,10 +928,15 @@ def main() -> int:
     parser.add_argument("--schema", help="Path to a JSON Schema file for the output")
     parser.add_argument("--cache-db", default="./data/route_hunter_cache.db", help="Local SQLite cache and metrics file")
     parser.add_argument("--list-routes", action="store_true", help="List configured routes and exit")
+    parser.add_argument("--serve", action="store_true", help="Run the unified OpenAI-compatible HTTP router")
     args = parser.parse_args()
 
     try:
         runner = FreeRouteHunterRunner(args.routes, args.cache_db)
+        if args.serve:
+            from unified_router import serve
+            serve(runner.config, runner.cache_db_path)
+            return 0
         if args.list_routes:
             print(json.dumps(runner.list_routes(), ensure_ascii=False, indent=2))
             return 0

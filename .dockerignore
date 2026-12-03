@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.sqlite*
+**/*.db*
+data
+generated
+.venv
+venv
+**/__pycache__
+.pytest_cache
