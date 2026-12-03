@@ -2,7 +2,7 @@
   "$schema": "https://free-route-hunter.local/schemas/routes-v1.json",
   "meta": {
     "name": "Free Route Hunter",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "policy": "STRICT_FREE_ONLY",
     "currency": "EUR",
     "max_cost_per_request": 0,
@@ -23,6 +23,92 @@
       "penalty_on_5xx_or_timeout": 0.25,
       "reward_on_success": 0.05
     }
+  },
+  "unified_proxy": {
+    "routes": [
+      {
+        "id": "groq-free",
+        "provider": "groq",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "${GROQ_MODEL:-llama-3.1-8b-instant}",
+        "key_env": "GROQ_API_KEY"
+      },
+      {
+        "id": "cerebras-free",
+        "provider": "cerebras",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "${CEREBRAS_MODEL:-gpt-oss-120b}",
+        "key_env": "CEREBRAS_API_KEY"
+      },
+      {
+        "id": "google-free",
+        "provider": "google",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "${GOOGLE_MODEL:-gemini-2.5-flash-lite}",
+        "key_env": "GOOGLE_API_KEY"
+      },
+      {
+        "id": "openrouter-free",
+        "provider": "openrouter",
+        "provider_type": "aggregator",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "openrouter/free",
+        "key_env": "OPENROUTER_API_KEY"
+      },
+      {
+        "id": "ollama-coder",
+        "provider": "ollama",
+        "provider_type": "ollama_local",
+        "stage": 2,
+        "cost_tier": "free",
+        "model": "${OLLAMA_CODER_MODEL:-qwen2.5-coder:7b}"
+      },
+      {
+        "id": "ollama-small",
+        "provider": "ollama",
+        "provider_type": "ollama_local",
+        "stage": 2,
+        "cost_tier": "free",
+        "model": "${OLLAMA_SMALL_MODEL:-qwen2.5:1.5b}"
+      },
+      {
+        "id": "openrouter-prepaid",
+        "provider": "openrouter",
+        "provider_type": "aggregator",
+        "stage": 3,
+        "cost_tier": "prepaid_payg",
+        "model": "${OPENROUTER_PAID_MODEL}",
+        "key_env": "OPENROUTER_API_KEY",
+        "price_env_prefix": "OPENROUTER_PAID"
+      },
+      {
+        "id": "nanogpt-prepaid",
+        "provider": "nanogpt",
+        "provider_type": "aggregator",
+        "stage": 3,
+        "cost_tier": "prepaid_payg",
+        "model": "${NANOGPT_MODEL}",
+        "key_env": "NANOGPT_API_KEY",
+        "price_env_prefix": "NANOGPT"
+      },
+      {
+        "id": "venice-prepaid",
+        "provider": "venice",
+        "provider_type": "aggregator",
+        "stage": 3,
+        "cost_tier": "prepaid_payg",
+        "model": "${VENICE_MODEL}",
+        "key_env": "VENICE_API_KEY",
+        "price_env_prefix": "VENICE"
+      }
+    ]
   },
   "rate_limit_rules": {
     "global_defaults": {

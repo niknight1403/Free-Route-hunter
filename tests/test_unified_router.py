@@ -1,0 +1,159 @@
+import concurrent.futures
+import json
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+from jsonschema import validate
+
+from route_hunter_runner import _resolve_env_placeholders
+from unified_router import BASES, Budget, HTTPProblem, RouterHTTPServer, UnifiedRouter
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = json.loads((ROOT / 'routes.json').read_text())
+PAYLOAD = {'model':'auto','messages':[{'role':'user','content':'hello'}], 'max_tokens':10}
+REPLY = {'id':'chat-fixture','object':'chat.completion','created':1,'model':'test-fixture',
+         'choices':[{'index':0,'message':{'role':'assistant','content':'real fixture output'},'finish_reason':'stop'}]}
+BILLING = {'ROUTER_ENABLE_PREPAID':'true','ROUTER_DAILY_BUDGET_MICRO_USD':'2200','NANOGPT_API_KEY':'unit-fixture',
+           'NANOGPT_PRICE_INPUT_MICRO_USD_PER_MTOK':'1000000','NANOGPT_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'1000000'}
+
+
+def router(tmp_path, monkeypatch, env, transport, clock=None):
+    monkeypatch.setenv('NANOGPT_MODEL','unit-fixture')
+    monkeypatch.setenv('VENICE_MODEL','unit-fixture')
+    monkeypatch.setenv('OPENROUTER_PAID_MODEL','unit-fixture')
+    return UnifiedRouter(_resolve_env_placeholders(CONFIG), tmp_path / 'ledger.db', env=env, transport=transport,
+                         **({'monotonic':clock} if clock else {}))
+
+
+def test_catalog_schema():
+    validate(CONFIG, json.loads((ROOT/'config/unified-proxy.schema.json').read_text()))
+
+
+def test_free_cloud_rate_limit_then_local_then_explicit_prepaid(tmp_path,monkeypatch):
+    calls=[]
+    def upstream(url, body, token, timeout):
+        calls.append((url,token,body['model']))
+        return (429,None,'30') if url.startswith(BASES['openrouter']) else (
+            (503,None,None) if url.startswith('http://127.0.0.1') else (200,REPLY,None))
+    r=router(tmp_path,monkeypatch,{**BILLING,'OPENROUTER_API_KEY':'cloud-fixture'},upstream)
+    value,evidence,_=r.chat(PAYLOAD)
+    assert value==REPLY and evidence['stage']==3 and evidence['costTier']=='prepaid_payg'
+    assert [x[0] for x in calls]==[BASES['openrouter']+'/chat/completions',
+        'http://127.0.0.1:11434/v1/chat/completions','http://127.0.0.1:11434/v1/chat/completions',
+        BASES['nanogpt']+'/chat/completions']
+    assert [x[1] for x in calls]==['cloud-fixture','','','unit-fixture']
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat(PAYLOAD)  # all free cooldowns; second prepaid admission exceeds daily budget
+    assert len(calls)==4
+    assert r.health()['activeRoute']['provider']=='nanogpt'
+
+
+@pytest.mark.parametrize('alias,flag',[('auto',True),('free',False),('local',False),('nanogpt-prepaid',True)])
+def test_never_use_paid_for_free_or_private_request(tmp_path,monkeypatch,alias,flag):
+    urls=[]
+    def upstream(url,*_):
+        urls.append(url)
+        return 503,None,None
+    r=router(tmp_path,monkeypatch,{**BILLING,'OPENROUTER_API_KEY':'cloud-fixture'},upstream)
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat({**PAYLOAD,'model':alias},free_only=flag)
+    assert not any(u.startswith(BASES['nanogpt']) for u in urls)
+    if alias=='local':
+        assert all(u.startswith('http://127.0.0.1') for u in urls)
+
+
+def test_no_paid_default_and_unconfirmed_cloud_is_ineligible(tmp_path,monkeypatch):
+    calls=[]
+    def upstream(url,body,*_):
+        calls.append((url,body))
+        return 200,REPLY,None
+    env={**BILLING,'ROUTER_ENABLE_PREPAID':'false','GROQ_API_KEY':'fixture','CEREBRAS_API_KEY':'fixture','GOOGLE_API_KEY':'fixture'}
+    r=router(tmp_path,monkeypatch,env,upstream)
+    evidence=r.chat(PAYLOAD)[1]
+    assert evidence['local'] is True and len(calls)==1
+    assert r.health()['stages'][0]['ready']==0
+    assert r.health()['prepaidEnabled'] is False
+    assert not any('prepaid' in row['id'] for row in r.models()['data'])
+
+
+def test_discovery_accepts_only_free_text_and_cache(tmp_path,monkeypatch):
+    calls=[]
+    def upstream(url,*_):
+        calls.append(url)
+        rows=[('vendor/free:free','0','0','text'),('vendor/paid:free','0','1','text'),
+              ('vendor/plain','0','0','text'),('vendor/audio:free','0','0','audio')]
+        return 200,{'data':[dict(id=m,pricing=dict(prompt=p,completion=c),architecture=dict(output_modalities=[a])) for m,p,c,a in rows]},None
+    r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'cloud-fixture'},upstream)
+    for _ in range(2):
+        names=[m['id'] for m in r.models(True)['data']]
+        assert 'vendor/free:free' in names and not any('paid' in x or 'plain' in x or 'audio' in x for x in names)
+    assert len(calls)==1
+
+
+def test_atomic_paid_budget_across_instances(tmp_path):
+    db=tmp_path/'ledger.db'
+    stores=[Budget(db,200) for _ in range(12)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as executor:
+        out=list(executor.map(lambda b:b.reserve(100),stores))
+    assert sum(out)==2
+
+
+def test_loopback_http_auth_headers_and_openai_sse(tmp_path,monkeypatch):
+    r=router(tmp_path,monkeypatch,{'MASTER_ROUTER_KEY':'unit-fixture'},lambda *_:(200,REPLY,None))
+    with RouterHTTPServer(('127.0.0.1',0),r) as server:
+        t=threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            url=f'http://127.0.0.1:{server.server_port}'
+            with pytest.raises(urllib.error.HTTPError) as denied:
+                urllib.request.urlopen(url+'/health',timeout=3)
+            assert denied.value.code==401
+            headers={'Authorization':'Bearer unit-fixture','Content-Type':'application/json','X-Route-Hunter-Free-Only':'1'}
+            with urllib.request.urlopen(urllib.request.Request(url+'/v1/models',headers=headers),timeout=3) as resp:
+                assert 'local' in [item['id'] for item in json.load(resp)['data']]
+            body=json.dumps({**PAYLOAD,'stream':True}).encode()
+            with urllib.request.urlopen(urllib.request.Request(url+'/v1/chat/completions',data=body,headers=headers),timeout=3) as resp:
+                assert resp.headers['X-Route-Hunter-Stage']=='2'
+                assert resp.headers['X-Route-Hunter-Cost-Tier']=='free'
+                assert resp.headers['X-Route-Hunter-Provider']=='ollama'
+                assert 'text/event-stream' in resp.headers['Content-Type']
+                assert b'data: [DONE]' in resp.read()
+        finally:
+            server.shutdown()
+            t.join(timeout=3)
+
+
+def test_keyless_bind_explicitly_loopback_only(tmp_path,monkeypatch):
+    r=router(tmp_path,monkeypatch,{'ROUTER_ALLOW_UNAUTHENTICATED_LOCALHOST':'true'},lambda *_:(200,REPLY,None))
+    assert r.authorized('', '127.0.0.1')
+    assert not r.authorized('', '192.168.10.2')
+    with pytest.raises(ValueError,match='loopback-only'):
+        RouterHTTPServer(('0.0.0.0',0),r)
+
+
+@pytest.mark.parametrize('route_id,provider,prefix,key_name',[
+    ('openrouter-prepaid','openrouter','OPENROUTER_PAID','OPENROUTER_API_KEY'),
+    ('nanogpt-prepaid','nanogpt','NANOGPT','NANOGPT_API_KEY'),
+    ('venice-prepaid','venice','VENICE','VENICE_API_KEY'),
+])
+def test_prepaid_adapters_send_key_only_to_pinned_provider(tmp_path,monkeypatch,route_id,provider,prefix,key_name):
+    calls=[]
+    def upstream(url,body,key,_):
+        calls.append((url,body,key))
+        return 200,REPLY,None
+    env={'ROUTER_ENABLE_PREPAID':'true','ROUTER_DAILY_BUDGET_MICRO_USD':'2200',key_name:'unit-fixture',
+        prefix+'_PRICE_INPUT_MICRO_USD_PER_MTOK':'1000000',prefix+'_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'1000000'}
+    r=router(tmp_path,monkeypatch,env,upstream)
+    _,evidence,_=r.chat({**PAYLOAD,'model':route_id,'base_url':'https://example.invalid','max_tokens':10})
+    assert evidence['provider']==provider and calls[0][0]==BASES[provider]+'/chat/completions'
+    assert calls[0][2]=='unit-fixture' and 'base_url' not in calls[0][1]
+    assert calls[0][1]['max_tokens']==10
+
+
+def test_template_blanks_fail_closed_on_prepaid(tmp_path,monkeypatch):
+    r=router(tmp_path,monkeypatch,{'VENICE_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'','VENICE_API_KEY':'unit-fixture'},lambda *_:(200,REPLY,None))
+    assert r.health()['prepaidEnabled'] is False
+    assert 'venice-prepaid' not in [m['id'] for m in r.models()['data']]
