@@ -317,7 +317,9 @@ class UnifiedRouter:
 
     def _reserve(self, r, payload):
         # Conservative UTF-8 byte upper bound + protocol allowance; no media/tool calls on prepaid.
-        if set(payload)-{'messages','temperature','top_p','stop','seed','max_tokens','stream'} or any(
+        if payload.get('response_format', {'type':'text'}) not in ({'type':'text'}, {'type':'json_object'}):
+            return False
+        if set(payload)-{'messages','temperature','top_p','stop','seed','max_tokens','stream','response_format'} or any(
                 not isinstance(m.get('content'),str) or set(m)-{'role','content'} for m in payload['messages']):
             return False
         bound = 1024 + len(json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')) + 64*len(payload['messages'])

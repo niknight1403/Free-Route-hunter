@@ -149,10 +149,12 @@ def test_prepaid_adapters_send_key_only_to_pinned_provider(tmp_path,monkeypatch,
     env={'ROUTER_ENABLE_PREPAID':'true','ROUTER_DAILY_BUDGET_MICRO_USD':'2200',key_name:'unit-fixture',
         prefix+'_PRICE_INPUT_MICRO_USD_PER_MTOK':'1000000',prefix+'_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'1000000'}
     r=router(tmp_path,monkeypatch,env,upstream)
-    _,evidence,_=r.chat({**PAYLOAD,'model':route_id,'base_url':'https://example.invalid','max_tokens':10})
+    _,evidence,_=r.chat({**PAYLOAD,'model':route_id,'base_url':'https://example.invalid','max_tokens':10,
+                       'response_format':{'type':'json_object'}})
     assert evidence['provider']==provider and calls[0][0]==BASES[provider]+'/chat/completions'
     assert calls[0][2]=='unit-fixture' and 'base_url' not in calls[0][1]
     assert calls[0][1]['max_tokens']==10
+    assert calls[0][1]['response_format']=={'type':'json_object'}
 
 
 def test_template_blanks_fail_closed_on_prepaid(tmp_path,monkeypatch):
