@@ -74,7 +74,9 @@ def test_no_paid_default_and_unconfirmed_cloud_is_ineligible(tmp_path,monkeypatc
     r=router(tmp_path,monkeypatch,env,upstream)
     evidence=r.chat(PAYLOAD)[1]
     assert evidence['local'] is True and len(calls)==1
-    assert r.health()['stages'][0]['ready']==0
+    assert r.health()['stages'][0]['ready'] is False
+    assert r.health()['stages'][1]['ready'] is True
+    assert r.health()['stages'][1]['readyCount']==2
     assert r.health()['prepaidEnabled'] is False
     assert not any('prepaid' in row['id'] for row in r.models()['data'])
 

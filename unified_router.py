@@ -213,8 +213,10 @@ class UnifiedRouter:
 
     def health(self):
         with self.lock:
-            stages = [{'stage': s, 'name': name, 'ready': sum(self._configured(r) and self._available(r) for r in self.routes.values() if r['stage'] == s)}
-                      for s, name in ((1,'cloud_free'),(2,'ollama_local'),(3,'prepaid'))]
+            stages = []
+            for stage, name in ((1,'cloud_free'),(2,'ollama_local'),(3,'prepaid')):
+                count = sum(self._configured(r) and self._available(r) for r in self.routes.values() if r['stage'] == stage)
+                stages.append({'stage': stage, 'name': name, 'ready': bool(count), 'readyCount': count})
             return {'ok': True, 'activeRoute': self.active, 'stages': stages, 'prepaidEnabled': self.prepaid}
 
     def _available(self, r):
