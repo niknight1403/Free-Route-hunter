@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from quota_store import QuotaStore
+from circuit_store import CircuitStore
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -159,6 +160,7 @@ class UnifiedRouter:
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
         self.quota_store = QuotaStore(db_path)
+        self.circuits = CircuitStore(db_path)
         self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000))
         if self.prepaid and self.budget.limit == 0:
             raise ValueError('Prepaid requires a positive ROUTER_DAILY_BUDGET_MICRO_USD')
@@ -372,11 +374,17 @@ class UnifiedRouter:
                     if not self._available(r):
                         continue
                 stage = r['stage']
+                circuit_id = r['provider'] + ':' + r['model'] + ':' + str(stage)
+                ticket = self.circuits.admit(circuit_id)
+                if ticket is None:
+                    continue
                 if stage == 1:
                     scope, rpm, rpd = self._free_quota(r)
                     if not self.quota_store.reserve(scope, rpm, rpd, .15):
+                        self.circuits.abandon(circuit_id, ticket)
                         continue
                 if stage==3 and not self._reserve(r,payload):
+                    self.circuits.abandon(circuit_id, ticket)
                     continue
                 base = self.ollama if stage==2 else BASES[r['provider']]
                 token = '' if stage==2 else self.env[r['key_env']]
@@ -384,12 +392,19 @@ class UnifiedRouter:
                 if r['provider']=='openrouter' and stage==1:
                     wire['provider']={'max_price': {'prompt':0, 'completion':0}}
                 start=self.mono()
-                status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else 6 if stage==1 else 9))
+                try:
+                    status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else 6 if stage==1 else 9))
+                except (TimeoutError, OSError):
+                    status, response, retry = 599, None, None
+                except Exception:
+                    self.circuits.abandon(circuit_id, ticket)
+                    raise
                 if stage == 1 and status == 429:
                     self.quota_store.cooldown(scope, max(60, _retry_after(retry)))
                 if status in (403,451) or (status==402 and stage==3):
                     # Do not retry a possibly billed/blocked request or evade an explicit upstream restriction.
                     self._record(r,False,(self.mono()-start)*1000,status,retry)
+                    self.circuits.complete(circuit_id, ticket, False, status, _retry_after(retry))
                     raise HTTPProblem(status,'upstream_denied_request')
                 choices = response.get('choices') if isinstance(response,dict) else None
                 if status==200 and isinstance(choices,list) and choices and isinstance(choices[0],dict):
@@ -397,8 +412,10 @@ class UnifiedRouter:
                     if isinstance(msg,dict) and ((isinstance(msg.get('content'),str) and msg['content'].strip()) or
                                                 (isinstance(msg.get('tool_calls'),list) and msg['tool_calls'])):
                         elapsed=(self.mono()-start)*1000
+                        self.circuits.complete(circuit_id, ticket, True)
                         self._record(r,True,elapsed)
                         return response,self._public(r,round(elapsed)),stream
+                self.circuits.complete(circuit_id, ticket, False, status, _retry_after(retry))
                 self._record(r,False,(self.mono()-start)*1000,status,retry)
             raise HTTPProblem(503,'no_eligible_route')
         finally:
