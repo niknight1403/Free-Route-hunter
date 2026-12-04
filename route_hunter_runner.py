@@ -17,6 +17,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from quota_store import QuotaStore
 from plugins.cache import lookup_or_store
 from plugins.chunker import fit_context_window
 from plugins.json_validator import validate_and_repair
@@ -405,6 +406,7 @@ class FreeRouteHunterRunner:
         self.profiles_cfg = self.config.get("rate_limit_rules", {}).get("profiles", {})
         self.limiters = {name: RateLimiterState(cfg, self.global_rate_cfg) for name, cfg in self.profiles_cfg.items()}
         self.metrics = RouteMetrics(self.cache_db_path)
+        self.quota_store = QuotaStore(self.cache_db_path)
         self.route_index = self._build_route_index()
         self.generator_hook = GeneratorAgentHook(
             self.config,
@@ -676,10 +678,18 @@ class FreeRouteHunterRunner:
         raise RuntimeError(f"No JSON-RPC response received from MCP route {route.get('id')}")
 
     def _execute_with_retries(self, route: dict[str, Any], fn: Callable[[], Any]) -> Any:
-        limiter = self._get_limiter(route.get("rate_limit_profile"))
+        profile = route.get("rate_limit_profile") or "public_api_polite"
+        limiter = self._get_limiter(profile)
+        cfg = self.profiles_cfg.get(profile, {})
+        scope = "provider:openrouter" if route.get("provider") == "openrouter" else "profile:" + profile
+        rpm = int(cfg.get("rpm_limit", 30))
+        rpd = int(cfg.get("rpd_limit") or cfg.get("rpd_limit_reference") or 0) or None
+        reserve = float(cfg.get("safety_margin_pct", 15)) / 100
         max_retries = max(0, int(self.global_rate_cfg.get("max_retries_per_route", 1)))
         for attempt in range(max_retries + 1):
             limiter.acquire()
+            if not self.quota_store.reserve(scope, rpm or 1000000, rpd, reserve):
+                raise RouteUnavailable("Shared quota or cooldown active; failing over")
             started = time.monotonic()
             try:
                 value = fn()
@@ -687,8 +697,22 @@ class FreeRouteHunterRunner:
                 return value
             except _RetryableRouteError as exc:
                 self.metrics.record(str(route.get("id", "unknown")), False, (time.monotonic() - started) * 1000)
-                if exc.status == 429 and attempt >= max_retries:
+                if exc.status == 429:
+                    wait = limiter.cooldown_ms / 1000
+                    if exc.retry_after:
+                        try:
+                            wait = max(wait, float(exc.retry_after))
+                        except ValueError:
+                            try:
+                                retry_time = parsedate_to_datetime(exc.retry_after)
+                                if retry_time.tzinfo is None:
+                                    retry_time = retry_time.replace(tzinfo=timezone.utc)
+                                wait = max(wait, (retry_time - datetime.now(timezone.utc)).total_seconds())
+                            except (ValueError, TypeError, OverflowError):
+                                pass
+                    self.quota_store.cooldown(scope, wait)
                     limiter.trip_cooldown()
+                    raise
                 if attempt >= max_retries:
                     raise
                 time.sleep(self._compute_backoff_s(attempt, exc.retry_after))
