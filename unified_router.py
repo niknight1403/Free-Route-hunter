@@ -167,6 +167,9 @@ class UnifiedRouter:
         self.active = None
         self.catalog = ()
         self.catalog_at = float('-inf')
+        self.catalog_db = str(db_path)
+        with sqlite3.connect(self.catalog_db, timeout=5) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS free_model_catalog (provider TEXT PRIMARY KEY, fetched_at REAL NOT NULL, models TEXT NOT NULL)")
         self.lock = threading.RLock()
         self.slots = threading.BoundedSemaphore(_limit(self.env, 'ROUTER_MAX_INFLIGHT', 4, 1, 32))
         rows = config.get('unified_proxy', {}).get('routes', [])
@@ -227,31 +230,45 @@ class UnifiedRouter:
     def _discovery(self):
         if not self.env.get('OPENROUTER_API_KEY'):
             return ()
+        # Serialize refreshes in this process; never authorize expired catalog entries.
         with self.lock:
-            if self.mono() - self.catalog_at < 900:
-                return self.catalog
+            now = time.time()
+            with sqlite3.connect(self.catalog_db, timeout=5) as conn:
+                row = conn.execute("SELECT fetched_at, models FROM free_model_catalog WHERE provider='openrouter'").fetchone()
+            if row and 0 <= now-row[0] < 900:
+                try:
+                    models = json.loads(row[1])
+                    if isinstance(models, list) and all(isinstance(m, str) and ID.fullmatch(m) and m.endswith(':free') for m in models):
+                        return tuple(models[:50])
+                except (ValueError, TypeError):
+                    pass
+            if self.mono() - self.catalog_at < 60:
+                return ()
             self.catalog_at = self.mono()
-        status, response, _ = self.transport(BASES['openrouter']+'/models?max_price=0', None, '', 4)
-        if status != 200 or not isinstance(response, dict) or not isinstance(response.get('data'), list):
-            return self.catalog
-        ids = []
-        for m in response['data'][:2000]:
-            if not isinstance(m, dict):
-                continue
-            model, pricing, arch = m.get('id'), m.get('pricing'), m.get('architecture')
-            if not isinstance(model,str) or not ID.fullmatch(model) or not model.endswith(':free'):
-                continue
-            if not isinstance(pricing,dict) or not isinstance(arch,dict) or 'text' not in (arch.get('output_modalities') or []):
-                continue
-            try:
-                if not all(float(pricing[k]) == 0 for k in ('prompt','completion')):
+            status, response, _ = self.transport(BASES['openrouter']+'/models?max_price=0', None, '', 4)
+            if status != 200 or not isinstance(response, dict) or not isinstance(response.get('data'), list):
+                return ()
+            ids = []
+            for m in response['data'][:2000]:
+                if not isinstance(m, dict):
                     continue
-            except (KeyError, ValueError, TypeError):
-                continue
-            ids.append(model)
-        with self.lock:
+                model, pricing, arch = m.get('id'), m.get('pricing'), m.get('architecture')
+                if not isinstance(model,str) or not ID.fullmatch(model) or not model.endswith(':free'):
+                    continue
+                if not isinstance(pricing,dict) or not isinstance(arch,dict) or 'text' not in (arch.get('output_modalities') or []):
+                    continue
+                try:
+                    if not all(float(pricing[k]) == 0 for k in ('prompt','completion')):
+                        continue
+                    if any(float(v) != 0 for v in pricing.values()):
+                        continue
+                except (KeyError, ValueError, TypeError, OverflowError):
+                    continue
+                ids.append(model)
             self.catalog = tuple(sorted(set(ids))[:50])
-        return self.catalog
+            with sqlite3.connect(self.catalog_db, timeout=5) as conn:
+                conn.execute("INSERT INTO free_model_catalog VALUES ('openrouter', ?, ?) ON CONFLICT(provider) DO UPDATE SET fetched_at=excluded.fetched_at, models=excluded.models", (time.time(), json.dumps(self.catalog)))
+            return self.catalog
 
     def models(self, free_only=False):
         items = [(i, 'route-hunter') for i in ALIASES]
