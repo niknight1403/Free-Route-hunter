@@ -126,6 +126,42 @@ def _retry_after(raw):
     return min(3600, max(0, seconds)) if math.isfinite(seconds) else 0
 
 
+def valid_local_schema(value, schema):
+    """Bounded local Draft 2020-12 validation; never resolve remote references."""
+    try:
+        from jsonschema import Draft202012Validator
+        from referencing import Registry
+        if not isinstance(schema, (dict, bool)):
+            return False
+        if len(json.dumps(schema).encode()) > 32768:
+            return False
+        stack = [(schema, 0)]
+        count = 0
+        while stack:
+            node, depth = stack.pop()
+            count += 1
+            if count > 2048 or depth > 32:
+                return False
+            if isinstance(node, dict):
+                # Reject external references and resource identifiers; keep local pointers.
+                if any(k in node for k in ('$id', '$dynamicRef', '$recursiveRef', '$schema')):
+                    return False
+                if '$ref' in node and (not isinstance(node['$ref'], str) or not node['$ref'].startswith('#/')):
+                    return False
+                # Avoid unbounded regex evaluation on untrusted output.
+                if any(k in node for k in ('pattern', 'patternProperties')):
+                    return False
+                stack.extend((v, depth+1) for v in node.values())
+            elif isinstance(node, list):
+                stack.extend((v, depth+1) for v in node)
+        Draft202012Validator.check_schema(schema)
+        return Draft202012Validator(schema, registry=Registry()).is_valid(value)
+    except Exception:
+        # Missing dependency, invalid schema, unresolved reference or recursion:
+        # do not report an unverified response as valid.
+        return False
+
+
 def valid_completion(response, payload):
     """Validate observable response contracts, not subjective factual quality."""
     if not isinstance(response, dict) or response.get('error'):
@@ -163,7 +199,11 @@ def valid_completion(response, payload):
             if isinstance(tool_choice, dict) and name != (tool_choice.get('function') or {}).get('name'):
                 return False
             try:
-                if not isinstance(json.loads(args, parse_constant=_reject_constant), dict):
+                parsed_args = json.loads(args, parse_constant=_reject_constant)
+                if not isinstance(parsed_args, dict):
+                    return False
+                spec = next(t['function'] for t in requested if isinstance(t, dict) and isinstance(t.get('function'), dict) and t['function'].get('name') == name)
+                if 'parameters' in spec and not valid_local_schema(parsed_args, spec['parameters']):
                     return False
             except (ValueError, RecursionError):
                 return False
@@ -182,10 +222,12 @@ def valid_completion(response, payload):
             return False
         if fmt['type'] == 'json_object' and not isinstance(parsed, dict):
             return False
-        # JSON Schema contracts are checked by the existing validator; unsupported
-        # schemas must not be reported as verified.
         if fmt['type'] == 'json_schema':
-            return False
+            contract = fmt.get('json_schema')
+            if not isinstance(contract, dict) or 'schema' not in contract:
+                return False
+            if not valid_local_schema(parsed, contract['schema']):
+                return False
     return True
 
 
