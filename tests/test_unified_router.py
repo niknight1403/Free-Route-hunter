@@ -9,7 +9,7 @@ import pytest
 from jsonschema import validate
 
 from route_hunter_runner import _resolve_env_placeholders
-from unified_router import BASES, Budget, HTTPProblem, RouterHTTPServer, UnifiedRouter
+from unified_router import BASES, Budget, HTTPProblem, RouterHTTPServer, UnifiedRouter, valid_completion
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'routes.json').read_text())
@@ -145,7 +145,9 @@ def test_prepaid_adapters_send_key_only_to_pinned_provider(tmp_path,monkeypatch,
     calls=[]
     def upstream(url,body,key,_):
         calls.append((url,body,key))
-        return 200,REPLY,None
+        reply = json.loads(json.dumps(REPLY))
+        reply['choices'][0]['message']['content'] = '{"ok":true}'
+        return 200,reply,None
     env={'ROUTER_ENABLE_PREPAID':'true','ROUTER_DAILY_BUDGET_MICRO_USD':'2200',key_name:'unit-fixture',
         prefix+'_PRICE_INPUT_MICRO_USD_PER_MTOK':'1000000',prefix+'_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'1000000'}
     r=router(tmp_path,monkeypatch,env,upstream)
@@ -230,3 +232,43 @@ def test_discovery_successful_empty_catalog_removes_previous_models(tmp_path, mo
     assert second._discovery() == ()
     third = router(tmp_path, monkeypatch, env, lambda *_: pytest.fail('fresh empty catalog must be cached'))
     assert third._discovery() == ()
+
+
+@pytest.mark.parametrize('content,expected',[('{"ok":true}',True),('not json',False),('[]',False),('{"x":NaN}',False)])
+def test_quality_json_object(content, expected):
+    reply = json.loads(json.dumps(REPLY))
+    reply['choices'][0]['message']['content'] = content
+    assert valid_completion(reply, {'response_format':{'type':'json_object'}}) is expected
+
+
+def test_quality_invalid_json_fails_over(tmp_path, monkeypatch):
+    calls = []
+    def upstream(url, *_):
+        calls.append(url)
+        reply = json.loads(json.dumps(REPLY))
+        if not url.startswith(BASES['openrouter']):
+            reply['choices'][0]['message']['content'] = '{"ok":true}'
+        return 200, reply, None
+    r = router(tmp_path, monkeypatch, {'OPENROUTER_API_KEY':'unit-fixture'}, upstream)
+    result, evidence, _ = r.chat({**PAYLOAD,'response_format':{'type':'json_object'}}, free_only=True)
+    assert evidence['local'] and len(calls) == 2
+    assert json.loads(result['choices'][0]['message']['content']) == {'ok':True}
+
+
+def test_quality_tool_calls():
+    payload = {'tools':[{'type':'function','function':{'name':'lookup'}}], 'tool_choice':'required'}
+    reply = json.loads(json.dumps(REPLY))
+    msg = reply['choices'][0]['message']
+    assert not valid_completion(reply, payload)
+    msg['content'] = None
+    msg['tool_calls'] = [{'id':'call_1','type':'function','function':{'name':'lookup','arguments':'{"q":"test"}'}}]
+    assert valid_completion(reply, payload)
+    assert not valid_completion(reply, {**payload,'tool_choice':'none'})
+    msg['tool_calls'][0]['function']['arguments'] = '[]'
+    assert not valid_completion(reply, payload)
+    msg['tool_calls'][0]['function']['arguments'] = '{}'
+    msg['tool_calls'][0]['function']['name'] = 'unlisted'
+    assert not valid_completion(reply, payload)
+    msg['tool_calls'][0]['function']['name'] = 'lookup'
+    msg['tool_calls'].append(dict(msg['tool_calls'][0]))
+    assert not valid_completion(reply, payload)
