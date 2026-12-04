@@ -126,6 +126,69 @@ def _retry_after(raw):
     return min(3600, max(0, seconds)) if math.isfinite(seconds) else 0
 
 
+def valid_completion(response, payload):
+    """Validate observable response contracts, not subjective factual quality."""
+    if not isinstance(response, dict) or response.get('error'):
+        return False
+    choices = response.get('choices')
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        return False
+    choice = choices[0]
+    message = choice.get('message')
+    if not isinstance(message, dict) or message.get('role', 'assistant') != 'assistant':
+        return False
+    if choice.get('finish_reason') in ('content_filter', 'error'):
+        return False
+    content = message.get('content')
+    calls = message.get('tool_calls')
+    requested = payload.get('tools') or []
+    tool_choice = payload.get('tool_choice')
+    allowed = {t['function'].get('name') for t in requested
+               if isinstance(t, dict) and isinstance(t.get('function'), dict)
+               and isinstance(t['function'].get('name'), str)}
+    if calls:
+        if not isinstance(calls, list) or not allowed or tool_choice == 'none':
+            return False
+        ids = set()
+        for call in calls:
+            if not isinstance(call, dict) or call.get('type') != 'function':
+                return False
+            id_, fn = call.get('id'), call.get('function')
+            if not isinstance(id_, str) or not id_ or id_ in ids or not isinstance(fn, dict):
+                return False
+            ids.add(id_)
+            name, args = fn.get('name'), fn.get('arguments')
+            if not isinstance(name, str) or name not in allowed or not isinstance(args, str):
+                return False
+            if isinstance(tool_choice, dict) and name != (tool_choice.get('function') or {}).get('name'):
+                return False
+            try:
+                if not isinstance(json.loads(args, parse_constant=_reject_constant), dict):
+                    return False
+            except (ValueError, RecursionError):
+                return False
+        return True
+    if tool_choice == 'required' or isinstance(tool_choice, dict):
+        return False
+    if not isinstance(content, str) or not content.strip():
+        return False
+    fmt = payload.get('response_format')
+    if isinstance(fmt, dict) and fmt.get('type') in ('json_object', 'json_schema'):
+        if choice.get('finish_reason') == 'length':
+            return False
+        try:
+            parsed = json.loads(content, parse_constant=_reject_constant)
+        except (ValueError, RecursionError):
+            return False
+        if fmt['type'] == 'json_object' and not isinstance(parsed, dict):
+            return False
+        # JSON Schema contracts are checked by the existing validator; unsupported
+        # schemas must not be reported as verified.
+        if fmt['type'] == 'json_schema':
+            return False
+    return True
+
+
 class Budget:
     """Atomic daily upper-bound reservations. No refund on retry or ambiguous delivery."""
     def __init__(self, path, limit):
@@ -406,15 +469,11 @@ class UnifiedRouter:
                     self._record(r,False,(self.mono()-start)*1000,status,retry)
                     self.circuits.complete(circuit_id, ticket, False, status, _retry_after(retry))
                     raise HTTPProblem(status,'upstream_denied_request')
-                choices = response.get('choices') if isinstance(response,dict) else None
-                if status==200 and isinstance(choices,list) and choices and isinstance(choices[0],dict):
-                    msg = choices[0].get('message')
-                    if isinstance(msg,dict) and ((isinstance(msg.get('content'),str) and msg['content'].strip()) or
-                                                (isinstance(msg.get('tool_calls'),list) and msg['tool_calls'])):
-                        elapsed=(self.mono()-start)*1000
-                        self.circuits.complete(circuit_id, ticket, True)
-                        self._record(r,True,elapsed)
-                        return response,self._public(r,round(elapsed)),stream
+                if status == 200 and valid_completion(response, payload):
+                    elapsed=(self.mono()-start)*1000
+                    self.circuits.complete(circuit_id, ticket, True)
+                    self._record(r,True,elapsed)
+                    return response,self._public(r,round(elapsed)),stream
                 self.circuits.complete(circuit_id, ticket, False, status, _retry_after(retry))
                 self._record(r,False,(self.mono()-start)*1000,status,retry)
             raise HTTPProblem(503,'no_eligible_route')
