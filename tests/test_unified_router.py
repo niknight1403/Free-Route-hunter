@@ -161,3 +161,32 @@ def test_template_blanks_fail_closed_on_prepaid(tmp_path,monkeypatch):
     r=router(tmp_path,monkeypatch,{'VENICE_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'','VENICE_API_KEY':'unit-fixture'},lambda *_:(200,REPLY,None))
     assert r.health()['prepaidEnabled'] is False
     assert 'venice-prepaid' not in [m['id'] for m in r.models()['data']]
+
+
+def test_free_provider_cooldown_shared_across_http_router_instances(tmp_path, monkeypatch):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        if url.startswith(BASES['openrouter']):
+            return 429, None, '120'
+        return 200, REPLY, None
+    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    first = router(tmp_path, monkeypatch, env, upstream)
+    second = router(tmp_path, monkeypatch, env, upstream)
+    assert first.chat(PAYLOAD, free_only=True)[1]['local']
+    assert second.chat(PAYLOAD, free_only=True)[1]['local']
+    assert sum(url.startswith(BASES['openrouter']) for url in calls) == 1
+    assert not second.quota_store.reserve('provider:openrouter', 20, 50)
+
+
+def test_free_rpd_budget_survives_router_restart(tmp_path, monkeypatch):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        return 200, REPLY, None
+    env = {'OPENROUTER_API_KEY':'unit-fixture', 'ROUTER_OPENROUTER_RPD':'2'}
+    first = router(tmp_path, monkeypatch, env, upstream)
+    assert first.chat(PAYLOAD, free_only=True)[1]['provider'] == 'openrouter'
+    second = router(tmp_path, monkeypatch, env, upstream)
+    assert second.chat(PAYLOAD, free_only=True)[1]['local']
+    assert sum(url.startswith(BASES['openrouter']) for url in calls) == 1
