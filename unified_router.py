@@ -16,6 +16,7 @@ import urllib.request
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from quota_store import QuotaStore
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -157,6 +158,7 @@ class UnifiedRouter:
         self.deadline = _limit(self.env, 'ROUTER_REQUEST_DEADLINE_S', 75, 4, 240)
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
+        self.quota_store = QuotaStore(db_path)
         self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000))
         if self.prepaid and self.budget.limit == 0:
             raise ValueError('Prepaid requires a positive ROUTER_DAILY_BUDGET_MICRO_USD')
@@ -328,6 +330,17 @@ class UnifiedRouter:
         charge = (bound*r['input_price'] + payload['max_tokens']*r['output_price'] + 999_999)//1_000_000
         return self.budget.reserve(charge)
 
+    def _free_quota(self, r):
+        provider = r['provider']
+        # Conservative local ceilings, not a claim about upstream entitlements.
+        defaults = {'openrouter': (20, 50), 'groq': (10, 100),
+                    'cerebras': (10, 100), 'google': (5, 50)}
+        rpm, rpd = defaults.get(provider, (10, 50))
+        prefix = 'ROUTER_' + provider.upper()
+        return ('provider:' + provider,
+                _limit(self.env, prefix+'_RPM', rpm, 1, rpm),
+                _limit(self.env, prefix+'_RPD', rpd, 1, rpd))
+
     def chat(self, request, free_only=False):
         alias, payload, stream = self._payload(request)
         if not self.slots.acquire(blocking=False):
@@ -342,6 +355,10 @@ class UnifiedRouter:
                     if not self._available(r):
                         continue
                 stage = r['stage']
+                if stage == 1:
+                    scope, rpm, rpd = self._free_quota(r)
+                    if not self.quota_store.reserve(scope, rpm, rpd, .15):
+                        continue
                 if stage==3 and not self._reserve(r,payload):
                     continue
                 base = self.ollama if stage==2 else BASES[r['provider']]
@@ -351,6 +368,8 @@ class UnifiedRouter:
                     wire['provider']={'max_price': {'prompt':0, 'completion':0}}
                 start=self.mono()
                 status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else 6 if stage==1 else 9))
+                if stage == 1 and status == 429:
+                    self.quota_store.cooldown(scope, max(60, _retry_after(retry)))
                 if status in (403,451) or (status==402 and stage==3):
                     # Do not retry a possibly billed/blocked request or evade an explicit upstream restriction.
                     self._record(r,False,(self.mono()-start)*1000,status,retry)
