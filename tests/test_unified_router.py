@@ -190,3 +190,43 @@ def test_free_rpd_budget_survives_router_restart(tmp_path, monkeypatch):
     second = router(tmp_path, monkeypatch, env, upstream)
     assert second.chat(PAYLOAD, free_only=True)[1]['local']
     assert sum(url.startswith(BASES['openrouter']) for url in calls) == 1
+
+
+def test_discovery_persists_and_expired_catalog_fails_closed(tmp_path, monkeypatch):
+    import sqlite3
+    calls = []
+    def upstream(url, *_):
+        calls.append(url)
+        return 200, {'data': [
+            {'id':'vendor/verified:free','pricing':{'prompt':'0','completion':'0'},
+             'architecture':{'output_modalities':['text']}},
+            {'id':'vendor/extra-charge:free','pricing':{'prompt':'0','completion':'0','request':'0.01'},
+             'architecture':{'output_modalities':['text']}},
+        ]}, None
+    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    first = router(tmp_path, monkeypatch, env, upstream)
+    assert first._discovery() == ('vendor/verified:free',)
+    second = router(tmp_path, monkeypatch, env, upstream)
+    assert second._discovery() == ('vendor/verified:free',)
+    assert len(calls) == 1
+    with sqlite3.connect(tmp_path / 'ledger.db') as conn:
+        conn.execute("UPDATE free_model_catalog SET fetched_at=0")
+    third = router(tmp_path, monkeypatch, env, lambda *_: (503, None, None))
+    assert third._discovery() == ()
+    with pytest.raises(HTTPProblem, match='model_not_found'):
+        third.chat({**PAYLOAD, 'model':'vendor/verified:free'}, free_only=True)
+
+
+def test_discovery_successful_empty_catalog_removes_previous_models(tmp_path, monkeypatch):
+    import sqlite3
+    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    initial = {'data':[{'id':'vendor/retired:free','pricing':{'prompt':'0','completion':'0'},
+                       'architecture':{'output_modalities':['text']}}]}
+    first = router(tmp_path, monkeypatch, env, lambda *_: (200, initial, None))
+    assert first._discovery() == ('vendor/retired:free',)
+    with sqlite3.connect(tmp_path / 'ledger.db') as conn:
+        conn.execute("UPDATE free_model_catalog SET fetched_at=0")
+    second = router(tmp_path, monkeypatch, env, lambda *_: (200, {'data':[]}, None))
+    assert second._discovery() == ()
+    third = router(tmp_path, monkeypatch, env, lambda *_: pytest.fail('fresh empty catalog must be cached'))
+    assert third._discovery() == ()
