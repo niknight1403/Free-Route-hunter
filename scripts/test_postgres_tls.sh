@@ -35,8 +35,8 @@ docker restart "$name" >/dev/null
 port="$(docker port "$name" 5432/tcp | cut -d: -f2)"
 export ROUTER_TEST_POSTGRES_DSN="host=localhost port=$port dbname=frh_test user=postgres password=$password sslrootcert=$work/ca.crt sslmode=verify-full"
 for attempt in $(seq 1 60); do
-  if python -c 'import os,psycopg; c=psycopg.connect(os.environ["ROUTER_TEST_POSTGRES_DSN"],connect_timeout=1); assert c.info.ssl_in_use; c.close()' >/dev/null 2>&1; then break; fi
+  if python -c 'import os,psycopg; c=psycopg.connect(os.environ["ROUTER_TEST_POSTGRES_DSN"],connect_timeout=1); assert c.execute("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone() == (True,); c.close()' >/dev/null 2>&1; then break; fi
   sleep 1
 done
-python -c 'import os,psycopg; c=psycopg.connect(os.environ["ROUTER_TEST_POSTGRES_DSN"],connect_timeout=5); assert c.info.ssl_in_use; c.close()'
+python -c 'import os,psycopg; c=psycopg.connect(os.environ["ROUTER_TEST_POSTGRES_DSN"],connect_timeout=5); assert c.execute("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone() == (True,); c.close()'
 python -m pytest -q tests/test_postgres_state.py -rs
