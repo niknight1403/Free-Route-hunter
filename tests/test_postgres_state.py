@@ -22,12 +22,19 @@ def postgres(tmp_path):
         pytest.skip("Dedicated TLS PostgreSQL test database not configured")
     path = tmp_path / "must-not-exist.db"
     prefix = "integration:" + uuid.uuid4().hex
-    yield path, dsn, prefix
-    with connect(path, dsn=dsn) as db:
-        db.execute("DELETE FROM quota_attempts WHERE scope=?", (prefix,))
-        db.execute("DELETE FROM quota_cooldowns WHERE scope=?", (prefix,))
-        db.execute("DELETE FROM route_circuits WHERE route=?", (prefix,))
-    assert not path.exists()
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+    schema = "frh_" + uuid.uuid4().hex
+    with psycopg.connect(dsn, sslmode="verify-full") as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    isolated = make_conninfo(dsn, options="-c search_path=" + schema)
+    try:
+        yield path, isolated, prefix
+        assert not path.exists()
+    finally:
+        with psycopg.connect(dsn, sslmode="verify-full") as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
 def test_postgres_quota_concurrency_and_restart(postgres):
