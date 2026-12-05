@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sqlite3
+from state_db import connect, StateUnavailable
 import threading
 import time
 import urllib.error
@@ -233,16 +234,17 @@ def valid_completion(response, payload):
 
 class Budget:
     """Atomic daily upper-bound reservations. No refund on retry or ambiguous delivery."""
-    def __init__(self, path, limit):
+    def __init__(self, path, limit, *, dsn=None):
+        self.dsn = dsn
         self.path, self.limit = path, limit
-        with sqlite3.connect(path, timeout=5) as conn:
+        with connect(path, timeout=5, dsn=self.dsn) as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS router_reservations (day TEXT PRIMARY KEY, micro_usd INTEGER NOT NULL)')
 
     def reserve(self, amount):
         if not 0 < amount <= self.limit:
             return False
         day = datetime.now(timezone.utc).date().isoformat()
-        with sqlite3.connect(self.path, timeout=5) as conn:
+        with connect(self.path, timeout=5, dsn=self.dsn) as conn:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute('SELECT micro_usd FROM router_reservations WHERE day=?', (day,)).fetchone()
             if (row[0] if row else 0) + amount > self.limit:
@@ -264,9 +266,10 @@ class UnifiedRouter:
         self.deadline = _limit(self.env, 'ROUTER_REQUEST_DEADLINE_S', 75, 4, 240)
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
-        self.quota_store = QuotaStore(db_path)
-        self.circuits = CircuitStore(db_path)
-        self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000))
+        self.state_dsn = self.env.get('ROUTER_STATE_DATABASE_URL', '')
+        self.quota_store = QuotaStore(db_path, dsn=self.state_dsn)
+        self.circuits = CircuitStore(db_path, dsn=self.state_dsn)
+        self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000), dsn=self.state_dsn)
         if self.prepaid and self.budget.limit == 0:
             raise ValueError('Prepaid requires a positive ROUTER_DAILY_BUDGET_MICRO_USD')
         self.routes = {}
@@ -275,7 +278,7 @@ class UnifiedRouter:
         self.catalog = ()
         self.catalog_at = float('-inf')
         self.catalog_db = str(db_path)
-        with sqlite3.connect(self.catalog_db, timeout=5) as conn:
+        with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS free_model_catalog (provider TEXT PRIMARY KEY, fetched_at REAL NOT NULL, models TEXT NOT NULL)")
         self.lock = threading.RLock()
         self.slots = threading.BoundedSemaphore(_limit(self.env, 'ROUTER_MAX_INFLIGHT', 4, 1, 32))
@@ -340,7 +343,7 @@ class UnifiedRouter:
         # Serialize refreshes in this process; never authorize expired catalog entries.
         with self.lock:
             now = time.time()
-            with sqlite3.connect(self.catalog_db, timeout=5) as conn:
+            with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
                 row = conn.execute("SELECT fetched_at, models FROM free_model_catalog WHERE provider='openrouter'").fetchone()
             if row and 0 <= now-row[0] < 900:
                 try:
@@ -373,7 +376,7 @@ class UnifiedRouter:
                     continue
                 ids.append(model)
             self.catalog = tuple(sorted(set(ids))[:50])
-            with sqlite3.connect(self.catalog_db, timeout=5) as conn:
+            with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
                 conn.execute("INSERT INTO free_model_catalog VALUES ('openrouter', ?, ?) ON CONFLICT(provider) DO UPDATE SET fetched_at=excluded.fetched_at, models=excluded.models", (time.time(), json.dumps(self.catalog)))
             return self.catalog
 
@@ -609,7 +612,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(e.status,{'error':{'message':e.code,'type':'router_error','code':e.code}})
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
             return
-        except (ValueError, sqlite3.Error, RecursionError):
+        except (ValueError, sqlite3.Error, StateUnavailable, RecursionError):
             self._json(503,{'error':{'message':'router_unavailable','type':'router_error','code':'router_unavailable'}})
 
     def do_GET(self):
