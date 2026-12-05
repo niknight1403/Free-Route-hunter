@@ -272,3 +272,17 @@ def test_quality_tool_calls():
     msg['tool_calls'][0]['function']['name'] = 'lookup'
     msg['tool_calls'].append(dict(msg['tool_calls'][0]))
     assert not valid_completion(reply, payload)
+
+
+@pytest.mark.parametrize('cloud_env',[{'RENDER':'true'},{'ROUTER_REQUIRE_POSTGRES':'true'}])
+def test_cloud_requires_persistent_state(tmp_path, monkeypatch, cloud_env):
+    with pytest.raises(ValueError, match='Persistent PostgreSQL state is required'):
+        router(tmp_path, monkeypatch, cloud_env, lambda *_: pytest.fail('upstream must not be called'))
+    assert not (tmp_path / 'ledger.db').exists()
+
+
+def test_strict_free_deployment_rejects_prepaid(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match='Prepaid must remain disabled'):
+        router(tmp_path, monkeypatch, {**BILLING,'ROUTER_STRICT_FREE_ONLY':'true'},
+               lambda *_: pytest.fail('upstream must not be called'))
+    assert not (tmp_path / 'ledger.db').exists()
