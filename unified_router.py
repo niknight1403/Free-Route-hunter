@@ -272,6 +272,9 @@ class UnifiedRouter:
                 raise ValueError('Persistent PostgreSQL state is required for cloud deployment')
         if self.env.get('ROUTER_STRICT_FREE_ONLY') == 'true' and self.prepaid:
             raise ValueError('Prepaid must remain disabled in strict free-only deployment')
+        if self.env.get('RENDER') == 'true' or self.env.get('ROUTER_REQUIRE_POSTGRES') == 'true':
+            if self.keyless or len(self.key.strip()) < 32 or self.key != self.key.strip():
+                raise ValueError('Cloud deployment requires a non-keyless master key of at least 32 characters')
         self.quota_store = QuotaStore(db_path, dsn=self.state_dsn)
         self.circuits = CircuitStore(db_path, dsn=self.state_dsn)
         self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000), dsn=self.state_dsn)
