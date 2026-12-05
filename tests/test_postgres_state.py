@@ -1,5 +1,6 @@
 """Real PostgreSQL integration checks. Run against a dedicated test database only."""
 import os
+import json
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +10,9 @@ import pytest
 from quota_store import QuotaStore
 from circuit_store import CircuitStore
 from state_db import StateUnavailable, connect
+from unified_router import Budget, UnifiedRouter
+from route_hunter_runner import _resolve_env_placeholders
+from pathlib import Path
 
 
 @pytest.fixture
@@ -63,3 +67,42 @@ def test_postgres_unavailable_never_creates_sqlite(tmp_path):
     with pytest.raises(StateUnavailable):
         QuotaStore(path, dsn="postgresql://127.0.0.1:1/unreachable")
     assert not path.exists()
+
+
+def test_postgres_budget_and_catalog_in_dedicated_schema(postgres):
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+    from psycopg import sql
+
+    path, dsn, prefix = postgres
+    schema = "frh_" + uuid.uuid4().hex
+    # Isolate budget day and provider catalog keys from every other test.
+    with psycopg.connect(dsn, sslmode="verify-full") as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    isolated = make_conninfo(dsn, options="-c search_path=" + schema)
+    try:
+        budgets = [Budget(path, 200, dsn=isolated) for _ in range(8)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(lambda b: b.reserve(100), budgets))
+        assert sum(outcomes) == 2
+        assert not Budget(path, 200, dsn=isolated).reserve(1)
+
+        config = json.loads((Path(__file__).resolve().parents[1] / "routes.json").read_text())
+        config = _resolve_env_placeholders(config)
+        env = {"ROUTER_STATE_DATABASE_URL": isolated, "OPENROUTER_API_KEY": "unit-fixture"}
+        calls = []
+        def transport(url, *_):
+            calls.append(url)
+            return 200, {"data": [{"id":"vendor/test:free",
+                "pricing":{"prompt":"0","completion":"0"},
+                "architecture":{"output_modalities":["text"]}}]}, None
+        first = UnifiedRouter(config, path, env=env, transport=transport)
+        assert first._discovery() == ("vendor/test:free",)
+        second = UnifiedRouter(config, path, env=env,
+            transport=lambda *_: pytest.fail("Fresh PostgreSQL catalog must survive restart"))
+        assert second._discovery() == ("vendor/test:free",)
+        assert len(calls) == 1
+        assert not path.exists()
+    finally:
+        with psycopg.connect(dsn, sslmode="verify-full") as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
