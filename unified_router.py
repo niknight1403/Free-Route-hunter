@@ -267,6 +267,11 @@ class UnifiedRouter:
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
         self.state_dsn = self.env.get('ROUTER_STATE_DATABASE_URL', '')
+        if self.env.get('RENDER') == 'true' or self.env.get('ROUTER_REQUIRE_POSTGRES') == 'true':
+            if not self.state_dsn.strip():
+                raise ValueError('Persistent PostgreSQL state is required for cloud deployment')
+        if self.env.get('ROUTER_STRICT_FREE_ONLY') == 'true' and self.prepaid:
+            raise ValueError('Prepaid must remain disabled in strict free-only deployment')
         self.quota_store = QuotaStore(db_path, dsn=self.state_dsn)
         self.circuits = CircuitStore(db_path, dsn=self.state_dsn)
         self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000), dsn=self.state_dsn)
