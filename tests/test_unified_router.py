@@ -286,3 +286,19 @@ def test_strict_free_deployment_rejects_prepaid(tmp_path, monkeypatch):
         router(tmp_path, monkeypatch, {**BILLING,'ROUTER_STRICT_FREE_ONLY':'true'},
                lambda *_: pytest.fail('upstream must not be called'))
     assert not (tmp_path / 'ledger.db').exists()
+
+
+@pytest.mark.parametrize('auth_env',[
+    {},
+    {'MASTER_ROUTER_KEY':'short'},
+    {'MASTER_ROUTER_KEY':'x'*32,'ROUTER_ALLOW_UNAUTHENTICATED_LOCALHOST':'true'},
+    {'MASTER_ROUTER_KEY':' '+('x'*32)},
+    {'MASTER_ROUTER_KEY':('x'*32)+' '},
+])
+def test_cloud_rejects_weak_auth_before_state(tmp_path, monkeypatch, auth_env):
+    from unittest.mock import patch
+    env = {'ROUTER_REQUIRE_POSTGRES':'true','ROUTER_STATE_DATABASE_URL':'postgresql://127.0.0.1:1/unreachable',**auth_env}
+    with patch('unified_router.QuotaStore', side_effect=AssertionError('state must not initialize')):
+        with pytest.raises(ValueError, match='non-keyless master key'):
+            router(tmp_path, monkeypatch, env, lambda *_: pytest.fail('upstream must not be called'))
+    assert not (tmp_path / 'ledger.db').exists()
