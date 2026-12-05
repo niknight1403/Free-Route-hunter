@@ -291,13 +291,13 @@ def test_run_chain_failover_schema_validation_and_cache(runner_with_config: Free
             "_call_llm_route",
             side_effect=[
                 _RetryableRouteError("429 Too Many Requests", status=429),
-                _RetryableRouteError("429 Too Many Requests", status=429),
                 '```json\n{"summary": "Route chain succeeded."}\n```',
             ],
         ),
         patch.object(runner_with_config, "_compute_backoff_s", return_value=0.0),
     ):
         first = runner_with_config.run_chain("default_reasoning_chain", "Give a JSON summary.", json_schema=schema)
+    assert not runner_with_config.quota_store.reserve("provider:openrouter", 60)
 
     assert first["cached"] is False
     assert first["route_id"] == "llm_secondary_free"

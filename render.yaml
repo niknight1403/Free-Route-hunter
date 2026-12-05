@@ -1,0 +1,35 @@
+# Free-tier web service only. No paid disk, database, or instance.
+# Supply an existing TLS-verified PostgreSQL DSN and router/provider keys
+# through Render secrets. Never put actual credentials in this file.
+services:
+  - type: web
+    name: free-route-hunter
+    runtime: docker
+    plan: free
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: ROUTER_HOST
+        value: "0.0.0.0"
+      - key: ROUTER_PORT
+        value: "10000"
+      - key: PORT
+        value: "10000"
+      - key: ROUTER_REQUIRE_POSTGRES
+        value: "true"
+      - key: ROUTER_STRICT_FREE_ONLY
+        value: "true"
+      - key: ROUTER_ENABLE_PREPAID
+        value: "false"
+      - key: ROUTER_DAILY_BUDGET_MICRO_USD
+        value: "0"
+      - key: ROUTER_ALLOW_UNAUTHENTICATED_LOCALHOST
+        value: "false"
+      - key: ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED
+        value: "false"
+      - key: ROUTER_STATE_DATABASE_URL
+        sync: false
+      - key: MASTER_ROUTER_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false

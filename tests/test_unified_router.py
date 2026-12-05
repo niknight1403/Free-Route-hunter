@@ -9,7 +9,7 @@ import pytest
 from jsonschema import validate
 
 from route_hunter_runner import _resolve_env_placeholders
-from unified_router import BASES, Budget, HTTPProblem, RouterHTTPServer, UnifiedRouter
+from unified_router import BASES, Budget, HTTPProblem, RouterHTTPServer, UnifiedRouter, valid_completion
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'routes.json').read_text())
@@ -145,7 +145,9 @@ def test_prepaid_adapters_send_key_only_to_pinned_provider(tmp_path,monkeypatch,
     calls=[]
     def upstream(url,body,key,_):
         calls.append((url,body,key))
-        return 200,REPLY,None
+        reply = json.loads(json.dumps(REPLY))
+        reply['choices'][0]['message']['content'] = '{"ok":true}'
+        return 200,reply,None
     env={'ROUTER_ENABLE_PREPAID':'true','ROUTER_DAILY_BUDGET_MICRO_USD':'2200',key_name:'unit-fixture',
         prefix+'_PRICE_INPUT_MICRO_USD_PER_MTOK':'1000000',prefix+'_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'1000000'}
     r=router(tmp_path,monkeypatch,env,upstream)
@@ -161,3 +163,142 @@ def test_template_blanks_fail_closed_on_prepaid(tmp_path,monkeypatch):
     r=router(tmp_path,monkeypatch,{'VENICE_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'','VENICE_API_KEY':'unit-fixture'},lambda *_:(200,REPLY,None))
     assert r.health()['prepaidEnabled'] is False
     assert 'venice-prepaid' not in [m['id'] for m in r.models()['data']]
+
+
+def test_free_provider_cooldown_shared_across_http_router_instances(tmp_path, monkeypatch):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        if url.startswith(BASES['openrouter']):
+            return 429, None, '120'
+        return 200, REPLY, None
+    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    first = router(tmp_path, monkeypatch, env, upstream)
+    second = router(tmp_path, monkeypatch, env, upstream)
+    assert first.chat(PAYLOAD, free_only=True)[1]['local']
+    assert second.chat(PAYLOAD, free_only=True)[1]['local']
+    assert sum(url.startswith(BASES['openrouter']) for url in calls) == 1
+    assert not second.quota_store.reserve('provider:openrouter', 20, 50)
+
+
+def test_free_rpd_budget_survives_router_restart(tmp_path, monkeypatch):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        return 200, REPLY, None
+    env = {'OPENROUTER_API_KEY':'unit-fixture', 'ROUTER_OPENROUTER_RPD':'2'}
+    first = router(tmp_path, monkeypatch, env, upstream)
+    assert first.chat(PAYLOAD, free_only=True)[1]['provider'] == 'openrouter'
+    second = router(tmp_path, monkeypatch, env, upstream)
+    assert second.chat(PAYLOAD, free_only=True)[1]['local']
+    assert sum(url.startswith(BASES['openrouter']) for url in calls) == 1
+
+
+def test_discovery_persists_and_expired_catalog_fails_closed(tmp_path, monkeypatch):
+    import sqlite3
+    calls = []
+    def upstream(url, *_):
+        calls.append(url)
+        return 200, {'data': [
+            {'id':'vendor/verified:free','pricing':{'prompt':'0','completion':'0'},
+             'architecture':{'output_modalities':['text']}},
+            {'id':'vendor/extra-charge:free','pricing':{'prompt':'0','completion':'0','request':'0.01'},
+             'architecture':{'output_modalities':['text']}},
+        ]}, None
+    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    first = router(tmp_path, monkeypatch, env, upstream)
+    assert first._discovery() == ('vendor/verified:free',)
+    second = router(tmp_path, monkeypatch, env, upstream)
+    assert second._discovery() == ('vendor/verified:free',)
+    assert len(calls) == 1
+    with sqlite3.connect(tmp_path / 'ledger.db') as conn:
+        conn.execute("UPDATE free_model_catalog SET fetched_at=0")
+    third = router(tmp_path, monkeypatch, env, lambda *_: (503, None, None))
+    assert third._discovery() == ()
+    with pytest.raises(HTTPProblem, match='model_not_found'):
+        third.chat({**PAYLOAD, 'model':'vendor/verified:free'}, free_only=True)
+
+
+def test_discovery_successful_empty_catalog_removes_previous_models(tmp_path, monkeypatch):
+    import sqlite3
+    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    initial = {'data':[{'id':'vendor/retired:free','pricing':{'prompt':'0','completion':'0'},
+                       'architecture':{'output_modalities':['text']}}]}
+    first = router(tmp_path, monkeypatch, env, lambda *_: (200, initial, None))
+    assert first._discovery() == ('vendor/retired:free',)
+    with sqlite3.connect(tmp_path / 'ledger.db') as conn:
+        conn.execute("UPDATE free_model_catalog SET fetched_at=0")
+    second = router(tmp_path, monkeypatch, env, lambda *_: (200, {'data':[]}, None))
+    assert second._discovery() == ()
+    third = router(tmp_path, monkeypatch, env, lambda *_: pytest.fail('fresh empty catalog must be cached'))
+    assert third._discovery() == ()
+
+
+@pytest.mark.parametrize('content,expected',[('{"ok":true}',True),('not json',False),('[]',False),('{"x":NaN}',False)])
+def test_quality_json_object(content, expected):
+    reply = json.loads(json.dumps(REPLY))
+    reply['choices'][0]['message']['content'] = content
+    assert valid_completion(reply, {'response_format':{'type':'json_object'}}) is expected
+
+
+def test_quality_invalid_json_fails_over(tmp_path, monkeypatch):
+    calls = []
+    def upstream(url, *_):
+        calls.append(url)
+        reply = json.loads(json.dumps(REPLY))
+        if not url.startswith(BASES['openrouter']):
+            reply['choices'][0]['message']['content'] = '{"ok":true}'
+        return 200, reply, None
+    r = router(tmp_path, monkeypatch, {'OPENROUTER_API_KEY':'unit-fixture'}, upstream)
+    result, evidence, _ = r.chat({**PAYLOAD,'response_format':{'type':'json_object'}}, free_only=True)
+    assert evidence['local'] and len(calls) == 2
+    assert json.loads(result['choices'][0]['message']['content']) == {'ok':True}
+
+
+def test_quality_tool_calls():
+    payload = {'tools':[{'type':'function','function':{'name':'lookup'}}], 'tool_choice':'required'}
+    reply = json.loads(json.dumps(REPLY))
+    msg = reply['choices'][0]['message']
+    assert not valid_completion(reply, payload)
+    msg['content'] = None
+    msg['tool_calls'] = [{'id':'call_1','type':'function','function':{'name':'lookup','arguments':'{"q":"test"}'}}]
+    assert valid_completion(reply, payload)
+    assert not valid_completion(reply, {**payload,'tool_choice':'none'})
+    msg['tool_calls'][0]['function']['arguments'] = '[]'
+    assert not valid_completion(reply, payload)
+    msg['tool_calls'][0]['function']['arguments'] = '{}'
+    msg['tool_calls'][0]['function']['name'] = 'unlisted'
+    assert not valid_completion(reply, payload)
+    msg['tool_calls'][0]['function']['name'] = 'lookup'
+    msg['tool_calls'].append(dict(msg['tool_calls'][0]))
+    assert not valid_completion(reply, payload)
+
+
+@pytest.mark.parametrize('cloud_env',[{'RENDER':'true'},{'ROUTER_REQUIRE_POSTGRES':'true'}])
+def test_cloud_requires_persistent_state(tmp_path, monkeypatch, cloud_env):
+    with pytest.raises(ValueError, match='Persistent PostgreSQL state is required'):
+        router(tmp_path, monkeypatch, cloud_env, lambda *_: pytest.fail('upstream must not be called'))
+    assert not (tmp_path / 'ledger.db').exists()
+
+
+def test_strict_free_deployment_rejects_prepaid(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match='Prepaid must remain disabled'):
+        router(tmp_path, monkeypatch, {**BILLING,'ROUTER_STRICT_FREE_ONLY':'true'},
+               lambda *_: pytest.fail('upstream must not be called'))
+    assert not (tmp_path / 'ledger.db').exists()
+
+
+@pytest.mark.parametrize('auth_env',[
+    {},
+    {'MASTER_ROUTER_KEY':'short'},
+    {'MASTER_ROUTER_KEY':'x'*32,'ROUTER_ALLOW_UNAUTHENTICATED_LOCALHOST':'true'},
+    {'MASTER_ROUTER_KEY':' '+('x'*32)},
+    {'MASTER_ROUTER_KEY':('x'*32)+' '},
+])
+def test_cloud_rejects_weak_auth_before_state(tmp_path, monkeypatch, auth_env):
+    from unittest.mock import patch
+    env = {'ROUTER_REQUIRE_POSTGRES':'true','ROUTER_STATE_DATABASE_URL':'postgresql://127.0.0.1:1/unreachable',**auth_env}
+    with patch('unified_router.QuotaStore', side_effect=AssertionError('state must not initialize')):
+        with pytest.raises(ValueError, match='non-keyless master key'):
+            router(tmp_path, monkeypatch, env, lambda *_: pytest.fail('upstream must not be called'))
+    assert not (tmp_path / 'ledger.db').exists()

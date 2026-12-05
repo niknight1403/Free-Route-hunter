@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sqlite3
+from state_db import connect, StateUnavailable
 import threading
 import time
 import urllib.error
@@ -16,6 +17,8 @@ import urllib.request
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from quota_store import QuotaStore
+from circuit_store import CircuitStore
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -124,18 +127,124 @@ def _retry_after(raw):
     return min(3600, max(0, seconds)) if math.isfinite(seconds) else 0
 
 
+def valid_local_schema(value, schema):
+    """Bounded local Draft 2020-12 validation; never resolve remote references."""
+    try:
+        from jsonschema import Draft202012Validator
+        from referencing import Registry
+        if not isinstance(schema, (dict, bool)):
+            return False
+        if len(json.dumps(schema).encode()) > 32768:
+            return False
+        stack = [(schema, 0)]
+        count = 0
+        while stack:
+            node, depth = stack.pop()
+            count += 1
+            if count > 2048 or depth > 32:
+                return False
+            if isinstance(node, dict):
+                # Reject external references and resource identifiers; keep local pointers.
+                if any(k in node for k in ('$id', '$dynamicRef', '$recursiveRef', '$schema')):
+                    return False
+                if '$ref' in node and (not isinstance(node['$ref'], str) or not node['$ref'].startswith('#/')):
+                    return False
+                # Avoid unbounded regex evaluation on untrusted output.
+                if any(k in node for k in ('pattern', 'patternProperties')):
+                    return False
+                stack.extend((v, depth+1) for v in node.values())
+            elif isinstance(node, list):
+                stack.extend((v, depth+1) for v in node)
+        Draft202012Validator.check_schema(schema)
+        return Draft202012Validator(schema, registry=Registry()).is_valid(value)
+    except Exception:
+        # Missing dependency, invalid schema, unresolved reference or recursion:
+        # do not report an unverified response as valid.
+        return False
+
+
+def valid_completion(response, payload):
+    """Validate observable response contracts, not subjective factual quality."""
+    if not isinstance(response, dict) or response.get('error'):
+        return False
+    choices = response.get('choices')
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        return False
+    choice = choices[0]
+    message = choice.get('message')
+    if not isinstance(message, dict) or message.get('role', 'assistant') != 'assistant':
+        return False
+    if choice.get('finish_reason') in ('content_filter', 'error'):
+        return False
+    content = message.get('content')
+    calls = message.get('tool_calls')
+    requested = payload.get('tools') or []
+    tool_choice = payload.get('tool_choice')
+    allowed = {t['function'].get('name') for t in requested
+               if isinstance(t, dict) and isinstance(t.get('function'), dict)
+               and isinstance(t['function'].get('name'), str)}
+    if calls:
+        if not isinstance(calls, list) or not allowed or tool_choice == 'none':
+            return False
+        ids = set()
+        for call in calls:
+            if not isinstance(call, dict) or call.get('type') != 'function':
+                return False
+            id_, fn = call.get('id'), call.get('function')
+            if not isinstance(id_, str) or not id_ or id_ in ids or not isinstance(fn, dict):
+                return False
+            ids.add(id_)
+            name, args = fn.get('name'), fn.get('arguments')
+            if not isinstance(name, str) or name not in allowed or not isinstance(args, str):
+                return False
+            if isinstance(tool_choice, dict) and name != (tool_choice.get('function') or {}).get('name'):
+                return False
+            try:
+                parsed_args = json.loads(args, parse_constant=_reject_constant)
+                if not isinstance(parsed_args, dict):
+                    return False
+                spec = next(t['function'] for t in requested if isinstance(t, dict) and isinstance(t.get('function'), dict) and t['function'].get('name') == name)
+                if 'parameters' in spec and not valid_local_schema(parsed_args, spec['parameters']):
+                    return False
+            except (ValueError, RecursionError):
+                return False
+        return True
+    if tool_choice == 'required' or isinstance(tool_choice, dict):
+        return False
+    if not isinstance(content, str) or not content.strip():
+        return False
+    fmt = payload.get('response_format')
+    if isinstance(fmt, dict) and fmt.get('type') in ('json_object', 'json_schema'):
+        if choice.get('finish_reason') == 'length':
+            return False
+        try:
+            parsed = json.loads(content, parse_constant=_reject_constant)
+        except (ValueError, RecursionError):
+            return False
+        if fmt['type'] == 'json_object' and not isinstance(parsed, dict):
+            return False
+        if fmt['type'] == 'json_schema':
+            contract = fmt.get('json_schema')
+            if not isinstance(contract, dict) or 'schema' not in contract:
+                return False
+            if not valid_local_schema(parsed, contract['schema']):
+                return False
+    return True
+
+
 class Budget:
     """Atomic daily upper-bound reservations. No refund on retry or ambiguous delivery."""
-    def __init__(self, path, limit):
+    def __init__(self, path, limit, *, dsn=None):
+        self.dsn = dsn
         self.path, self.limit = path, limit
-        with sqlite3.connect(path, timeout=5) as conn:
+        with connect(path, timeout=5, dsn=self.dsn) as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS router_reservations (day TEXT PRIMARY KEY, micro_usd INTEGER NOT NULL)')
 
     def reserve(self, amount):
         if not 0 < amount <= self.limit:
             return False
         day = datetime.now(timezone.utc).date().isoformat()
-        with sqlite3.connect(self.path, timeout=5) as conn:
+        with connect(self.path, timeout=5, dsn=self.dsn) as conn:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute('SELECT micro_usd FROM router_reservations WHERE day=?', (day,)).fetchone()
             if (row[0] if row else 0) + amount > self.limit:
@@ -157,7 +266,18 @@ class UnifiedRouter:
         self.deadline = _limit(self.env, 'ROUTER_REQUEST_DEADLINE_S', 75, 4, 240)
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
-        self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000))
+        self.state_dsn = self.env.get('ROUTER_STATE_DATABASE_URL', '')
+        if self.env.get('RENDER') == 'true' or self.env.get('ROUTER_REQUIRE_POSTGRES') == 'true':
+            if not self.state_dsn.strip():
+                raise ValueError('Persistent PostgreSQL state is required for cloud deployment')
+        if self.env.get('ROUTER_STRICT_FREE_ONLY') == 'true' and self.prepaid:
+            raise ValueError('Prepaid must remain disabled in strict free-only deployment')
+        if self.env.get('RENDER') == 'true' or self.env.get('ROUTER_REQUIRE_POSTGRES') == 'true':
+            if self.keyless or len(self.key.strip()) < 32 or self.key != self.key.strip():
+                raise ValueError('Cloud deployment requires a non-keyless master key of at least 32 characters')
+        self.quota_store = QuotaStore(db_path, dsn=self.state_dsn)
+        self.circuits = CircuitStore(db_path, dsn=self.state_dsn)
+        self.budget = Budget(db_path, _limit(self.env, 'ROUTER_DAILY_BUDGET_MICRO_USD', 0, 0, 1_000_000_000), dsn=self.state_dsn)
         if self.prepaid and self.budget.limit == 0:
             raise ValueError('Prepaid requires a positive ROUTER_DAILY_BUDGET_MICRO_USD')
         self.routes = {}
@@ -165,6 +285,9 @@ class UnifiedRouter:
         self.active = None
         self.catalog = ()
         self.catalog_at = float('-inf')
+        self.catalog_db = str(db_path)
+        with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS free_model_catalog (provider TEXT PRIMARY KEY, fetched_at REAL NOT NULL, models TEXT NOT NULL)")
         self.lock = threading.RLock()
         self.slots = threading.BoundedSemaphore(_limit(self.env, 'ROUTER_MAX_INFLIGHT', 4, 1, 32))
         rows = config.get('unified_proxy', {}).get('routes', [])
@@ -225,31 +348,45 @@ class UnifiedRouter:
     def _discovery(self):
         if not self.env.get('OPENROUTER_API_KEY'):
             return ()
+        # Serialize refreshes in this process; never authorize expired catalog entries.
         with self.lock:
-            if self.mono() - self.catalog_at < 900:
-                return self.catalog
+            now = time.time()
+            with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
+                row = conn.execute("SELECT fetched_at, models FROM free_model_catalog WHERE provider='openrouter'").fetchone()
+            if row and 0 <= now-row[0] < 900:
+                try:
+                    models = json.loads(row[1])
+                    if isinstance(models, list) and all(isinstance(m, str) and ID.fullmatch(m) and m.endswith(':free') for m in models):
+                        return tuple(models[:50])
+                except (ValueError, TypeError):
+                    pass
+            if self.mono() - self.catalog_at < 60:
+                return ()
             self.catalog_at = self.mono()
-        status, response, _ = self.transport(BASES['openrouter']+'/models?max_price=0', None, '', 4)
-        if status != 200 or not isinstance(response, dict) or not isinstance(response.get('data'), list):
-            return self.catalog
-        ids = []
-        for m in response['data'][:2000]:
-            if not isinstance(m, dict):
-                continue
-            model, pricing, arch = m.get('id'), m.get('pricing'), m.get('architecture')
-            if not isinstance(model,str) or not ID.fullmatch(model) or not model.endswith(':free'):
-                continue
-            if not isinstance(pricing,dict) or not isinstance(arch,dict) or 'text' not in (arch.get('output_modalities') or []):
-                continue
-            try:
-                if not all(float(pricing[k]) == 0 for k in ('prompt','completion')):
+            status, response, _ = self.transport(BASES['openrouter']+'/models?max_price=0', None, '', 4)
+            if status != 200 or not isinstance(response, dict) or not isinstance(response.get('data'), list):
+                return ()
+            ids = []
+            for m in response['data'][:2000]:
+                if not isinstance(m, dict):
                     continue
-            except (KeyError, ValueError, TypeError):
-                continue
-            ids.append(model)
-        with self.lock:
+                model, pricing, arch = m.get('id'), m.get('pricing'), m.get('architecture')
+                if not isinstance(model,str) or not ID.fullmatch(model) or not model.endswith(':free'):
+                    continue
+                if not isinstance(pricing,dict) or not isinstance(arch,dict) or 'text' not in (arch.get('output_modalities') or []):
+                    continue
+                try:
+                    if not all(float(pricing[k]) == 0 for k in ('prompt','completion')):
+                        continue
+                    if any(float(v) != 0 for v in pricing.values()):
+                        continue
+                except (KeyError, ValueError, TypeError, OverflowError):
+                    continue
+                ids.append(model)
             self.catalog = tuple(sorted(set(ids))[:50])
-        return self.catalog
+            with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
+                conn.execute("INSERT INTO free_model_catalog VALUES ('openrouter', ?, ?) ON CONFLICT(provider) DO UPDATE SET fetched_at=excluded.fetched_at, models=excluded.models", (time.time(), json.dumps(self.catalog)))
+            return self.catalog
 
     def models(self, free_only=False):
         items = [(i, 'route-hunter') for i in ALIASES]
@@ -328,6 +465,17 @@ class UnifiedRouter:
         charge = (bound*r['input_price'] + payload['max_tokens']*r['output_price'] + 999_999)//1_000_000
         return self.budget.reserve(charge)
 
+    def _free_quota(self, r):
+        provider = r['provider']
+        # Conservative local ceilings, not a claim about upstream entitlements.
+        defaults = {'openrouter': (20, 50), 'groq': (10, 100),
+                    'cerebras': (10, 100), 'google': (5, 50)}
+        rpm, rpd = defaults.get(provider, (10, 50))
+        prefix = 'ROUTER_' + provider.upper()
+        return ('provider:' + provider,
+                _limit(self.env, prefix+'_RPM', rpm, 1, rpm),
+                _limit(self.env, prefix+'_RPD', rpd, 1, rpd))
+
     def chat(self, request, free_only=False):
         alias, payload, stream = self._payload(request)
         if not self.slots.acquire(blocking=False):
@@ -342,7 +490,17 @@ class UnifiedRouter:
                     if not self._available(r):
                         continue
                 stage = r['stage']
+                circuit_id = r['provider'] + ':' + r['model'] + ':' + str(stage)
+                ticket = self.circuits.admit(circuit_id)
+                if ticket is None:
+                    continue
+                if stage == 1:
+                    scope, rpm, rpd = self._free_quota(r)
+                    if not self.quota_store.reserve(scope, rpm, rpd, .15):
+                        self.circuits.abandon(circuit_id, ticket)
+                        continue
                 if stage==3 and not self._reserve(r,payload):
+                    self.circuits.abandon(circuit_id, ticket)
                     continue
                 base = self.ollama if stage==2 else BASES[r['provider']]
                 token = '' if stage==2 else self.env[r['key_env']]
@@ -350,19 +508,26 @@ class UnifiedRouter:
                 if r['provider']=='openrouter' and stage==1:
                     wire['provider']={'max_price': {'prompt':0, 'completion':0}}
                 start=self.mono()
-                status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else 6 if stage==1 else 9))
+                try:
+                    status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else 6 if stage==1 else 9))
+                except (TimeoutError, OSError):
+                    status, response, retry = 599, None, None
+                except Exception:
+                    self.circuits.abandon(circuit_id, ticket)
+                    raise
+                if stage == 1 and status == 429:
+                    self.quota_store.cooldown(scope, max(60, _retry_after(retry)))
                 if status in (403,451) or (status==402 and stage==3):
                     # Do not retry a possibly billed/blocked request or evade an explicit upstream restriction.
                     self._record(r,False,(self.mono()-start)*1000,status,retry)
+                    self.circuits.complete(circuit_id, ticket, False, status, _retry_after(retry))
                     raise HTTPProblem(status,'upstream_denied_request')
-                choices = response.get('choices') if isinstance(response,dict) else None
-                if status==200 and isinstance(choices,list) and choices and isinstance(choices[0],dict):
-                    msg = choices[0].get('message')
-                    if isinstance(msg,dict) and ((isinstance(msg.get('content'),str) and msg['content'].strip()) or
-                                                (isinstance(msg.get('tool_calls'),list) and msg['tool_calls'])):
-                        elapsed=(self.mono()-start)*1000
-                        self._record(r,True,elapsed)
-                        return response,self._public(r,round(elapsed)),stream
+                if status == 200 and valid_completion(response, payload):
+                    elapsed=(self.mono()-start)*1000
+                    self.circuits.complete(circuit_id, ticket, True)
+                    self._record(r,True,elapsed)
+                    return response,self._public(r,round(elapsed)),stream
+                self.circuits.complete(circuit_id, ticket, False, status, _retry_after(retry))
                 self._record(r,False,(self.mono()-start)*1000,status,retry)
             raise HTTPProblem(503,'no_eligible_route')
         finally:
@@ -455,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(e.status,{'error':{'message':e.code,'type':'router_error','code':e.code}})
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
             return
-        except (ValueError, sqlite3.Error, RecursionError):
+        except (ValueError, sqlite3.Error, StateUnavailable, RecursionError):
             self._json(503,{'error':{'message':'router_unavailable','type':'router_error','code':'router_unavailable'}})
 
     def do_GET(self):
