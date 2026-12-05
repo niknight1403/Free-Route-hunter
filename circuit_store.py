@@ -1,21 +1,22 @@
 """Persistent circuit breaker with atomic half-open leases and fenced results."""
 import math
 import random
-import sqlite3
+from state_db import connect
 import time
 import uuid
 
 
 class CircuitStore:
-    def __init__(self, path):
+    def __init__(self, path, *, dsn=None):
+        self.dsn = dsn
         self.path = str(path)
-        with sqlite3.connect(self.path, timeout=5) as db:
+        with connect(self.path, timeout=5, dsn=self.dsn) as db:
             db.execute("CREATE TABLE IF NOT EXISTS route_circuits (route TEXT PRIMARY KEY, failures INTEGER NOT NULL, until_ts REAL NOT NULL, cooldown REAL NOT NULL, generation INTEGER NOT NULL, probe TEXT NOT NULL, lease_until REAL NOT NULL)")
 
     def admit(self, route, now=None):
         """Return (generation, probe token), or None if quarantined."""
         ts = time.time() if now is None else float(now)
-        with sqlite3.connect(self.path, timeout=5) as db:
+        with connect(self.path, timeout=5, dsn=self.dsn) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO route_circuits VALUES (?,0,0,0,0,'',0)", (route,))
             failures, until, cooldown, generation, probe, lease = db.execute(
@@ -31,7 +32,7 @@ class CircuitStore:
 
     def complete(self, route, ticket, success, status=200, retry_after=0, now=None):
         ts = time.time() if now is None else float(now)
-        with sqlite3.connect(self.path, timeout=5) as db:
+        with connect(self.path, timeout=5, dsn=self.dsn) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT failures,until_ts,cooldown,generation,probe,lease_until FROM route_circuits WHERE route=?", (route,)).fetchone()
             if row is None:
@@ -56,5 +57,5 @@ class CircuitStore:
     def abandon(self, route, ticket):
         """Release an unused probe without recording a provider failure."""
         if ticket[1]:
-            with sqlite3.connect(self.path, timeout=5) as db:
+            with connect(self.path, timeout=5, dsn=self.dsn) as db:
                 db.execute("UPDATE route_circuits SET probe='',lease_until=0 WHERE route=? AND generation=? AND probe=?", (route,*ticket))
