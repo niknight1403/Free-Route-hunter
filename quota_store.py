@@ -1,15 +1,18 @@
 """Atomic rolling request budgets shared by processes using one SQLite file."""
 import math
-import sqlite3
+import os
+from state_db import connect
 import time
 from pathlib import Path
 
 
 class QuotaStore:
-    def __init__(self, path):
+    def __init__(self, path, *, dsn=None):
+        self.dsn = os.environ.get('ROUTER_STATE_DATABASE_URL') if dsn is None else dsn
         self.path = str(path)
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.path, timeout=10) as db:
+        if not self.dsn:
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        with connect(self.path, timeout=10, dsn=self.dsn) as db:
             db.execute("CREATE TABLE IF NOT EXISTS quota_attempts (scope TEXT NOT NULL, ts REAL NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS quota_scope_ts ON quota_attempts(scope, ts)")
             db.execute("CREATE TABLE IF NOT EXISTS quota_cooldowns (scope TEXT PRIMARY KEY, until_ts REAL NOT NULL)")
@@ -20,7 +23,7 @@ class QuotaStore:
         if not math.isfinite(ts) or rpm < 1 or (rpd is not None and rpd < 1) or not 0 <= reserve_ratio < 1:
             raise ValueError("Invalid quota settings")
         daily = math.floor(rpd * (1 - reserve_ratio)) if rpd is not None else None
-        with sqlite3.connect(self.path, timeout=10) as db:
+        with connect(self.path, timeout=10, dsn=self.dsn) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM quota_attempts WHERE ts <= ?", (ts - 86400,))
             cooldown = db.execute("SELECT until_ts FROM quota_cooldowns WHERE scope=?", (scope,)).fetchone()
@@ -37,5 +40,5 @@ class QuotaStore:
         ts = time.time() if now is None else float(now)
         if not math.isfinite(ts) or not math.isfinite(seconds) or seconds < 0:
             raise ValueError("Invalid cooldown")
-        with sqlite3.connect(self.path, timeout=10) as db:
+        with connect(self.path, timeout=10, dsn=self.dsn) as db:
             db.execute("INSERT INTO quota_cooldowns VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET until_ts=max(until_ts,excluded.until_ts)", (scope, ts+seconds))
