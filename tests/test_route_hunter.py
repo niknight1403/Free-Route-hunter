@@ -378,6 +378,11 @@ def test_production_routes_are_free_and_fallback_references_resolve() -> None:
     ("chain_name", "api_route_id", "api_params"),
     [
         (
+            "scholarly_research_chain",
+            "api_crossref_works",
+            {"query": "machine learning", "rows": 3, "select": "DOI,title"},
+        ),
+        (
             "weather_briefing_chain",
             "api_open_meteo_weather",
             {"latitude": 52.52, "longitude": 13.41, "current": "temperature_2m"},
