@@ -86,7 +86,8 @@ def test_discovery_accepts_only_free_text_and_cache(tmp_path,monkeypatch):
     def upstream(url,*_):
         calls.append(url)
         rows=[('vendor/free:free','0','0','text'),('vendor/paid:free','0','1','text'),
-              ('vendor/plain','0','0','text'),('vendor/audio:free','0','0','audio')]
+              ('vendor/plain','0','0','text'),('vendor/audio:free','0','0','audio'),
+              ('vendor/tiny-charge:free','0','1e-400','text')]
         return 200,{'data':[dict(id=m,pricing=dict(prompt=p,completion=c),architecture=dict(output_modalities=[a])) for m,p,c,a in rows]},None
     r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'cloud-fixture'},upstream)
     for _ in range(2):
