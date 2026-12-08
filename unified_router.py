@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from quota_store import QuotaStore
 from circuit_store import CircuitStore
 from plugins.catalog_audit import eligible
+from plugins.capability_manifest import capability_manifest
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -257,6 +258,7 @@ class Budget:
 
 class UnifiedRouter:
     def __init__(self, config, db_path, *, env=None, transport=http_json, monotonic=time.monotonic):
+        self.capabilities = capability_manifest(config)
         self.env = os.environ if env is None else env
         self.transport, self.mono = transport, monotonic
         self.key = self.env.get('MASTER_ROUTER_KEY', '')
@@ -587,6 +589,8 @@ class Handler(BaseHTTPRequestHandler):
             free_only=self.headers.get('X-Route-Hunter-Free-Only')=='1'
             if method=='GET' and self.path=='/health':
                 self._json(200,router.health())
+            elif method=='GET' and self.path=='/v1/capabilities':
+                self._json(200,router.capabilities)
             elif method=='GET' and self.path=='/v1/models':
                 self._json(200,router.models(free_only))
             elif method=='POST' and self.path=='/v1/chat/completions':
