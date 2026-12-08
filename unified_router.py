@@ -19,6 +19,7 @@ from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from quota_store import QuotaStore
 from circuit_store import CircuitStore
+from plugins.catalog_audit import eligible
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -368,21 +369,11 @@ class UnifiedRouter:
                 return ()
             ids = []
             for m in response['data'][:2000]:
-                if not isinstance(m, dict):
+                if not eligible(m):
                     continue
-                model, pricing, arch = m.get('id'), m.get('pricing'), m.get('architecture')
-                if not isinstance(model,str) or not ID.fullmatch(model) or not model.endswith(':free'):
-                    continue
-                if not isinstance(pricing,dict) or not isinstance(arch,dict) or 'text' not in (arch.get('output_modalities') or []):
-                    continue
-                try:
-                    if not all(float(pricing[k]) == 0 for k in ('prompt','completion')):
-                        continue
-                    if any(float(v) != 0 for v in pricing.values()):
-                        continue
-                except (KeyError, ValueError, TypeError, OverflowError):
-                    continue
-                ids.append(model)
+                model = m['id']
+                if ID.fullmatch(model) and model.endswith(':free'):
+                    ids.append(model)
             self.catalog = tuple(sorted(set(ids))[:50])
             with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
                 conn.execute("INSERT INTO free_model_catalog VALUES ('openrouter', ?, ?) ON CONFLICT(provider) DO UPDATE SET fetched_at=excluded.fetched_at, models=excluded.models", (time.time(), json.dumps(self.catalog)))
