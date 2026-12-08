@@ -129,6 +129,24 @@ def test_loopback_http_auth_headers_and_openai_sse(tmp_path,monkeypatch):
             with pytest.raises(urllib.error.HTTPError):
                 synchronize(url, 'wrong-key', target)
             assert target.read_bytes() == before
+            with urllib.request.urlopen(urllib.request.Request(url+'/v1/tools',headers=headers),timeout=3) as resp:
+                assert {row['id'] for row in json.load(resp)['tools']} == {'context_chunk','json_check'}
+            def execute(tool, arguments, auth=headers):
+                data=json.dumps({'tool':tool,'arguments':arguments}).encode()
+                with urllib.request.urlopen(urllib.request.Request(url+'/v1/tools/execute',data=data,headers=auth),timeout=3) as resp:
+                    return json.load(resp)
+            assert execute('json_check',{'text':'{"ok":true}'})['result']['valid'] is True
+            assert execute('json_check',{'text':'NaN'})['result']['valid'] is False
+            chunks=execute('context_chunk',{'text':'hello '*100,'max_chars':128,'overlap_chars':10})
+            assert chunks['cost']==0 and len(chunks['result']['chunks'])>1
+            assert all(len(c)<=128 for c in chunks['result']['chunks'])
+            for tool,args in [('shell',{'text':'echo hi'}),('context_chunk',{'text':'a','max_chars':1}),('json_check',{'text':'{}','schema':{}})]:
+                with pytest.raises(urllib.error.HTTPError) as err:
+                    execute(tool,args)
+                assert err.value.code==400
+            with pytest.raises(urllib.error.HTTPError) as err:
+                execute('json_check',{'text':'{}'},{'Content-Type':'application/json'})
+            assert err.value.code==401
             body=json.dumps({**PAYLOAD,'stream':True}).encode()
             with urllib.request.urlopen(urllib.request.Request(url+'/v1/chat/completions',data=body,headers=headers),timeout=3) as resp:
                 assert resp.headers['X-Route-Hunter-Stage']=='2'
