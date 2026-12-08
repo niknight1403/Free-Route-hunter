@@ -50,3 +50,9 @@ Agentforge2 und BYOK-Frontends. Die [Anleitung](docs/unified-routing.md)
 enthält den sicheren lokalen Start, Compose, LiteLLM, den Free-only-Header und
 die ausdrücklich zu aktivierende Prepaid-Reserve. Die bestehenden CLI-Ketten
 bleiben strikt kostenlos und verwenden keine Prepaid-Routen.
+
+## Projektübergreifender Capability-Sync
+
+`GET /v1/capabilities` liefert nach Router-Authentifizierung einen versionierten, geheimnisfreien Katalog der kostenlosen CLI-Routen. Die Revision identifiziert Inhaltsänderungen, nicht eine digitale Signatur. Der Katalog ist kein Live-Ausführungsnachweis und installiert keine Plugins.
+
+`FREE_ROUTE_HUNTER_BASE_URL` und `FREE_ROUTE_HUNTER_API_KEY` serverseitig setzen und `python scripts/sync_capabilities.py --output data/capabilities.json` ausführen. Der Client akzeptiert nur HTTPS bzw. Loopback-HTTP, keine Redirects, prüft das Schema und ersetzt den lokalen Cache atomar erst nach erfolgreicher Validierung. Er kann in den bestehenden Projektstart oder Scheduler integriert werden; kein eigenständiger Scheduler wird gestartet. Für Gateway-Inferenz weiterhin `/v1/models` und `/v1/chat/completions` mit Free-Only-Header nutzen.
