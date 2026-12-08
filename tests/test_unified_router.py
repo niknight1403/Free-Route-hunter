@@ -117,6 +117,18 @@ def test_loopback_http_auth_headers_and_openai_sse(tmp_path,monkeypatch):
             headers={'Authorization':'Bearer unit-fixture','Content-Type':'application/json','X-Route-Hunter-Free-Only':'1'}
             with urllib.request.urlopen(urllib.request.Request(url+'/v1/models',headers=headers),timeout=3) as resp:
                 assert 'local' in [item['id'] for item in json.load(resp)['data']]
+            from scripts.sync_capabilities import synchronize
+            target = tmp_path / 'capabilities.json'
+            revision = synchronize(url, 'unit-fixture', target)
+            manifest = json.loads(target.read_text())
+            assert manifest['revision'] == revision
+            assert manifest['live_verified'] is False
+            assert len(manifest['routes']) == sum(len(v) for v in CONFIG['routes'].values())
+            assert all(row['cost'] == 0 and row['free_only'] for row in manifest['routes'])
+            before = target.read_bytes()
+            with pytest.raises(urllib.error.HTTPError):
+                synchronize(url, 'wrong-key', target)
+            assert target.read_bytes() == before
             body=json.dumps({**PAYLOAD,'stream':True}).encode()
             with urllib.request.urlopen(urllib.request.Request(url+'/v1/chat/completions',data=body,headers=headers),timeout=3) as resp:
                 assert resp.headers['X-Route-Hunter-Stage']=='2'
