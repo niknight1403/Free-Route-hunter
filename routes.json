@@ -146,6 +146,10 @@
       "local_mcp_and_plugin": {
         "rpm_limit": 120,
         "min_interval_ms": 0
+      },
+      "crossref_public": {
+        "rpm_limit": 10,
+        "min_interval_ms": 1000
       }
     }
   },
@@ -527,6 +531,27 @@
         "timeout_ms": 10000,
         "priority": 2,
         "status": "active"
+      },
+      {
+        "id": "api_crossref_works",
+        "label": "Crossref public scholarly metadata",
+        "kind": "api",
+        "method": "GET",
+        "endpoint": "https://api.crossref.org/works",
+        "auth": {
+          "type": "none"
+        },
+        "capabilities": [
+          "literature_search",
+          "doi_lookup",
+          "research_metadata"
+        ],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "crossref_public",
+        "timeout_ms": 12000,
+        "priority": 1,
+        "status": "active"
       }
     ],
     "mcp": [
@@ -764,6 +789,46 @@
           "type": "api_group",
           "route_ids": [
             "api_open_meteo_geocoding"
+          ],
+          "mode": "first_valid_response"
+        },
+        {
+          "type": "llm_group",
+          "route_ids": [
+            "llm_openrouter_auto_free",
+            "llm_nemotron_3_5_lightning_free",
+            "llm_gemma_4_31b_free",
+            "llm_ernie_5_5_flash_preview_free",
+            "llm_nemotron_3_5_super_vl_free",
+            "llm_nemotron_3_ultra_free",
+            "llm_gemma_4_26b_free",
+            "llm_nemotron_3_nano_omni_free",
+            "llm_particle_1_free",
+            "llm_liquid_lfm_3_1_7b_free",
+            "llm_recursive_flint_v1_1_free",
+            "llm_local_ollama_fallback"
+          ],
+          "mode": "ordered_failover"
+        },
+        {
+          "type": "plugin",
+          "route_id": "plugin_response_cache",
+          "action": "store_result"
+        }
+      ]
+    },
+    "scholarly_research_chain": {
+      "description": "Search public Crossref scholarly metadata, then synthesize with a free LLM. Supply query and a small rows value through api_params.",
+      "steps": [
+        {
+          "type": "plugin",
+          "route_id": "plugin_response_cache",
+          "on_hit": "return_cached"
+        },
+        {
+          "type": "api_group",
+          "route_ids": [
+            "api_crossref_works"
           ],
           "mode": "first_valid_response"
         },
