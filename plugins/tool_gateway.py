@@ -1,0 +1,45 @@
+"""Stateless, bounded built-in tools. No dynamic loading, shell, files or network."""
+import json
+from plugins.chunker import split_text
+
+TOOLS = [
+    {"id": "context_chunk", "description": "Split text into bounded overlapping chunks.",
+     "cost": 0, "free_only": True, "input": {"text": "string", "max_chars": "integer 128..4096", "overlap_chars": "integer 0..max_chars/4"}},
+    {"id": "json_check", "description": "Validate strict JSON syntax without external schema resolution.",
+     "cost": 0, "free_only": True, "input": {"text": "string"}},
+]
+
+
+def _reject_constant(_):
+    raise ValueError("Non-JSON constant")
+
+
+def execute_tool(body):
+    if not isinstance(body, dict) or set(body) != {"tool", "arguments"}:
+        raise ValueError("invalid_tool_request")
+    name, args = body["tool"], body["arguments"]
+    if not isinstance(name, str) or not isinstance(args, dict):
+        raise ValueError("invalid_tool_request")
+    text = args.get("text")
+    if not isinstance(text, str) or len(text) > 32000:
+        raise ValueError("invalid_tool_text")
+    if name == "context_chunk":
+        if not set(args) <= {"text", "max_chars", "overlap_chars"}:
+            raise ValueError("invalid_tool_arguments")
+        size = args.get("max_chars", 1024)
+        overlap = args.get("overlap_chars", 0)
+        if type(size) is not int or not 128 <= size <= 4096 or type(overlap) is not int or not 0 <= overlap <= size // 4:
+            raise ValueError("invalid_chunk_bounds")
+        result = {"chunks": split_text(text, size, overlap)}
+    elif name == "json_check":
+        if set(args) != {"text"}:
+            raise ValueError("invalid_tool_arguments")
+        try:
+            json.loads(text, parse_constant=_reject_constant)
+            valid = True
+        except (ValueError, RecursionError):
+            valid = False
+        result = {"valid": valid}
+    else:
+        raise ValueError("unknown_tool")
+    return {"tool": name, "cost": 0, "free_only": True, "result": result}
