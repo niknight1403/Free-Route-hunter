@@ -1,0 +1,100 @@
+"""Two-pass gateway acceptance; real HTTP only, never simulate provider success."""
+import argparse
+import json
+import os
+import re
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener
+from scripts.sync_capabilities import NoRedirect, validate_manifest
+
+MAX_BYTES = 2_000_000
+
+
+def verify(base_url, key, *, require_inference=True):
+    base = urlsplit(base_url)
+    if (not base.hostname or base.username or base.password or base.query or base.fragment
+            or base.path not in ("", "/", "/v1", "/v1/")
+            or not (base.scheme == "https" or (base.scheme == "http" and base.hostname in ("localhost", "127.0.0.1", "::1")))
+            or not isinstance(key, str) or not re.fullmatch(r"[!-~]{16,512}", key)):
+        raise ValueError("Invalid gateway configuration")
+    origin = base.scheme + "://" + base.netloc
+    opener = build_opener(NoRedirect())
+    headers = {"Authorization": "Bearer " + key, "X-Route-Hunter-Free-Only": "1", "Content-Type": "application/json"}
+
+    def get(path, payload=None, authenticated=True):
+        request = Request(origin + path, headers=headers if authenticated else {"Accept": "application/json"},
+                          data=None if payload is None else json.dumps(payload, allow_nan=False).encode(),
+                          method="GET" if payload is None else "POST")
+        with opener.open(request, timeout=100 if path.endswith("/chat/completions") else 20) as response:
+            raw = response.read(MAX_BYTES + 1)
+            if response.status != 200 or len(raw) > MAX_BYTES:
+                raise ValueError("Invalid HTTP response")
+            return json.loads(raw), response.headers
+
+    def tool(name, args):
+        value, _ = get("/v1/tools/execute", {"tool": name, "arguments": args})
+        if (not isinstance(value, dict) or value.get("tool") != name
+                or type(value.get("cost")) is not int or value["cost"] != 0
+                or value.get("free_only") is not True):
+            raise ValueError("Missing tool cost evidence")
+        return value.get("result")
+
+    evidence = []
+    for _ in range(2):
+        try:
+            get("/v1/tools", authenticated=False)
+        except HTTPError as error:
+            if error.code != 401:
+                raise ValueError("Gateway authentication check failed") from None
+        else:
+            raise ValueError("Unauthenticated tool catalog exposed")
+        health, _ = get("/health")
+        if health.get("ok") is not True or health.get("prepaidEnabled") is not False:
+            raise ValueError("Gateway strict free policy not confirmed")
+        manifest = validate_manifest(get("/v1/capabilities")[0])
+        catalog, _ = get("/v1/tools")
+        if catalog.get("schema_version") != 1 or not isinstance(catalog.get("tools"), list):
+            raise ValueError("Unsupported tools catalog")
+        available = {r["id"] for r in catalog["tools"] if isinstance(r, dict)
+                     and isinstance(r.get("id"), str) and type(r.get("cost")) is int
+                     and r["cost"] == 0 and r.get("free_only") is True}
+        if not {"context_chunk", "json_check"} <= available:
+            raise ValueError("Expected free tools missing")
+        if tool("json_check", {"text": '{"ok":true}'}) != {"valid": True} or tool("json_check", {"text": "NaN"}) != {"valid": False}:
+            raise ValueError("JSON tool acceptance failed")
+        result = tool("context_chunk", {"text": "x"*500, "max_chars": 128, "overlap_chars": 16})
+        if result != {"chunks": ["x"*128]*4 + ["x"*52]}:
+            raise ValueError("Chunk tool acceptance failed")
+        row = {"catalog_revision": manifest["revision"], "tools_verified": True,
+               "inference_verified": False}
+        if require_inference:
+            models, _ = get("/v1/models")
+            if not any(isinstance(m, dict) and m.get("id") == "free" for m in models.get("data", [])):
+                raise ValueError("Free model alias unavailable")
+            completion, meta = get("/v1/chat/completions", {"model": "free", "stream": False,
+                "messages": [{"role": "user", "content": "Reply with a short greeting."}], "max_tokens": 32})
+            choices = completion.get("choices", [])
+            message = choices[0].get("message", {}) if choices else {}
+            if (meta.get("X-Route-Hunter-Cost-Tier") != "free" or meta.get("X-Route-Hunter-Stage") not in ("1", "2")
+                    or not isinstance(message.get("content"), str) or not message["content"].strip()):
+                raise ValueError("No verified free inference")
+            row["inference_verified"] = True
+        evidence.append(row)
+    return {"passes": evidence, "tools_verified": True, "inference_verified": require_inference}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tools-only", action="store_true", help="Explicitly omit inference; not full live acceptance")
+    args = parser.parse_args()
+    try:
+        result = verify(os.getenv("FREE_ROUTE_HUNTER_BASE_URL", ""), os.getenv("FREE_ROUTE_HUNTER_API_KEY", ""),
+                        require_inference=not args.tools_only)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        parser.exit(1, "Gateway acceptance failed; no success claim.\n")
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

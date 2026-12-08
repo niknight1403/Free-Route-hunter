@@ -59,3 +59,6 @@ bleiben strikt kostenlos und verwenden keine Prepaid-Routen.
 
 ## Built-in tools (HTTP)
 Authenticated `GET /v1/tools` lists the versioned allowlist. `POST /v1/tools/execute` accepts `{"tool":"json_check","arguments":{"text":"{}"}}` or `context_chunk` with bounded text and chunk settings. These are stateless, zero-provider-cost operations. No arbitrary code, file access, external schema references, shell, dynamic installation or network requests. The existing `/v1/capabilities` schema remains unchanged for older clients. A successful tool call is separate from LLM availability.
+
+## Gateway acceptance
+Set `FREE_ROUTE_HUNTER_BASE_URL` and `FREE_ROUTE_HUNTER_API_KEY` in the server environment and run `python -m scripts.verify_gateway`. It requires two successful authenticated HTTP passes, catalog revision validation, actual stateless tool results and nonempty chat with free-tier stage evidence. `--tools-only` deliberately omits inference, records `inference_verified: false`, and is exercised against a real loopback gateway in CI. No provider response or secret is printed. The full command fails if the gateway or free inference is unavailable; do not interpret a successful tools-only run as production acceptance.
