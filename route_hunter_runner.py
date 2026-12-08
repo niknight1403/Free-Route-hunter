@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from quota_store import QuotaStore
+from state_db import StateUnavailable
 from plugins.cache import lookup_or_store
 from plugins.chunker import fit_context_window
 from plugins.json_validator import validate_and_repair
@@ -956,11 +957,14 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        runner = FreeRouteHunterRunner(args.routes, args.cache_db)
         if args.serve:
             from unified_router import serve
-            serve(runner.config, runner.cache_db_path)
+            config = _resolve_env_placeholders(json.loads(Path(args.routes).read_text(encoding="utf-8")))
+            if config.get("meta", {}).get("policy") != "STRICT_FREE_ONLY":
+                raise ValueError("routes.json must declare STRICT_FREE_ONLY policy")
+            serve(config, str(Path(args.cache_db).resolve()))
             return 0
+        runner = FreeRouteHunterRunner(args.routes, args.cache_db)
         if args.list_routes:
             print(json.dumps(runner.list_routes(), ensure_ascii=False, indent=2))
             return 0
@@ -976,7 +980,7 @@ def main() -> int:
     except RouteChainError as exc:
         print(json.dumps({"error": str(exc), "trace": exc.trace}, ensure_ascii=False, indent=2), file=sys.stderr)
         return 2
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, KeyError, json.JSONDecodeError, StateUnavailable) as exc:
         print(f"Free Route Hunter: {exc}", file=sys.stderr)
         return 2
 
