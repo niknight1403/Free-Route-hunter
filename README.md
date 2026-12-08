@@ -26,6 +26,14 @@ OpenRouter ist optional und benötigt `OPENROUTER_API_KEY` in der lokalen Umgebu
 - **Dependabot:** `.github/dependabot.yml` (pip weekly).
 - **Katalog-Freshness:** `scripts/validate_routes.py` warnt bei `catalog_checked_at >30d`; `scripts/catalog_refresh.py` erzeugt `ISSUE_catalog_refresh.md` und kann als Cron laufen.
 
+## Neue Werkzeuge (2.1.1)
+
+- `python scripts/catalog_refresh.py --live`: öffentlicher OpenRouter-Katalogabgleich, prüft explizite Gratisvarianten, Preise und Textausgabe. Meldet neue Kandidaten und nicht bestätigte konfigurierte Modelle; ändert keine Konfiguration und benötigt keinen API-Key.
+- `python scripts/catalog_refresh.py --catalog-file catalog.json`: derselbe Audit für zuvor bezogene Metadaten.
+- `python route_hunter_runner.py "Fasse die Literatur zusammen" --chain scholarly_research_chain --api-params '{"query":"machine learning","rows":3,"select":"DOI,title"}'`: öffentliche Crossref-Metadaten mit kostenloser LLM-Synthese. Externe Dienste bleiben kontingentabhängig; keine kostenpflichtige Crossref-Option.
+
+Der Katalogaudit ist keine authentifizierte Inferenzprüfung. Neue Kandidaten werden nicht automatisch freigeschaltet. Das vollständige Katalog-Prüfdatum bleibt bis zum bestätigten vollständigen Abgleich unverändert.
+
 ## Route-Sicherheit
 
 - Routen müssen `cost: 0` und `free_only: true` setzen.
