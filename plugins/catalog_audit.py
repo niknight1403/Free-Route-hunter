@@ -1,15 +1,20 @@
 """Read-only, fail-closed OpenRouter catalog audit (no credentials or inference)."""
 from decimal import Decimal, InvalidOperation
 import json
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 CATALOG_URL = "https://openrouter.ai/api/v1/models?endpoints=%2Fapi%2Fv1%2Fchat%2Fcompletions&max_price=0"
 MAX_BYTES = 8 * 1024 * 1024
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def fetch_catalog():
     request = Request(CATALOG_URL, headers={"Accept": "application/json", "User-Agent": "Free-Route-Hunter/catalog-audit"})
-    with urlopen(request, timeout=15) as response:
+    with build_opener(NoRedirect()).open(request, timeout=15) as response:
         if response.geturl().split("/")[2] != "openrouter.ai":
             raise ValueError("Unexpected catalog host")
         raw = response.read(MAX_BYTES + 1)
