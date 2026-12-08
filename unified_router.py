@@ -21,6 +21,7 @@ from quota_store import QuotaStore
 from circuit_store import CircuitStore
 from plugins.catalog_audit import eligible
 from plugins.capability_manifest import capability_manifest
+from plugins.tool_gateway import TOOLS, execute_tool
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -591,9 +592,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200,router.health())
             elif method=='GET' and self.path=='/v1/capabilities':
                 self._json(200,router.capabilities)
+            elif method=='GET' and self.path=='/v1/tools':
+                self._json(200,{'schema_version':1,'tools':TOOLS})
             elif method=='GET' and self.path=='/v1/models':
                 self._json(200,router.models(free_only))
-            elif method=='POST' and self.path=='/v1/chat/completions':
+            elif method=='POST' and self.path in ('/v1/chat/completions','/v1/tools/execute'):
                 n=self.headers.get('Content-Length','')
                 if self.headers.get('Transfer-Encoding') or not re.fullmatch(r'[0-9]{1,8}',n):
                     raise HTTPProblem(411,'content_length_required')
@@ -603,6 +606,13 @@ class Handler(BaseHTTPRequestHandler):
                     body=json.loads(self.rfile.read(int(n)),parse_constant=_reject_constant)
                 except (ValueError, UnicodeError, RecursionError):
                     raise HTTPProblem(400,'invalid_json') from None
+                if self.path=='/v1/tools/execute':
+                    try:
+                        result=execute_tool(body)
+                    except ValueError:
+                        raise HTTPProblem(400,'invalid_tool_request') from None
+                    self._json(200,result)
+                    return
                 payload,route,stream=router.chat(body,free_only)
                 opts=body.get('stream_options')
                 if stream:
