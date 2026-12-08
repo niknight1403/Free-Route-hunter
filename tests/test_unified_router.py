@@ -92,7 +92,7 @@ def test_discovery_accepts_only_free_text_and_cache(tmp_path,monkeypatch):
     r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'cloud-fixture'},upstream)
     for _ in range(2):
         names=[m['id'] for m in r.models(True)['data']]
-        assert 'vendor/free:free' in names and not any('paid' in x or 'plain' in x or 'audio' in x for x in names)
+        assert 'vendor/free:free' in names and not any('paid' in x or 'plain' in x or 'audio' in x or 'tiny-charge' in x for x in names)
     assert len(calls)==1
 
 
