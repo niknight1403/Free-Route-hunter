@@ -26,6 +26,14 @@ OpenRouter ist optional und benötigt `OPENROUTER_API_KEY` in der lokalen Umgebu
 - **Dependabot:** `.github/dependabot.yml` (pip weekly).
 - **Katalog-Freshness:** `scripts/validate_routes.py` warnt bei `catalog_checked_at >30d`; `scripts/catalog_refresh.py` erzeugt `ISSUE_catalog_refresh.md` und kann als Cron laufen.
 
+## Neue Werkzeuge (2.1.1)
+
+- `python scripts/catalog_refresh.py --live`: öffentlicher OpenRouter-Katalogabgleich, prüft explizite Gratisvarianten, Preise und Textausgabe. Meldet neue Kandidaten und nicht bestätigte konfigurierte Modelle; ändert keine Konfiguration und benötigt keinen API-Key.
+- `python scripts/catalog_refresh.py --catalog-file catalog.json`: derselbe Audit für zuvor bezogene Metadaten.
+- `python route_hunter_runner.py "Fasse die Literatur zusammen" --chain scholarly_research_chain --api-params '{"query":"machine learning","rows":3,"select":"DOI,title"}'`: öffentliche Crossref-Metadaten mit kostenloser LLM-Synthese. Externe Dienste bleiben kontingentabhängig; keine kostenpflichtige Crossref-Option.
+
+Der Katalogaudit ist keine authentifizierte Inferenzprüfung. Neue Kandidaten werden nicht automatisch freigeschaltet. Das vollständige Katalog-Prüfdatum bleibt bis zum bestätigten vollständigen Abgleich unverändert.
+
 ## Route-Sicherheit
 
 - Routen müssen `cost: 0` und `free_only: true` setzen.
@@ -42,3 +50,9 @@ Agentforge2 und BYOK-Frontends. Die [Anleitung](docs/unified-routing.md)
 enthält den sicheren lokalen Start, Compose, LiteLLM, den Free-only-Header und
 die ausdrücklich zu aktivierende Prepaid-Reserve. Die bestehenden CLI-Ketten
 bleiben strikt kostenlos und verwenden keine Prepaid-Routen.
+
+## Projektübergreifender Capability-Sync
+
+`GET /v1/capabilities` liefert nach Router-Authentifizierung einen versionierten, geheimnisfreien Katalog der kostenlosen CLI-Routen. Die Revision identifiziert Inhaltsänderungen, nicht eine digitale Signatur. Der Katalog ist kein Live-Ausführungsnachweis und installiert keine Plugins.
+
+`FREE_ROUTE_HUNTER_BASE_URL` und `FREE_ROUTE_HUNTER_API_KEY` serverseitig setzen und `python scripts/sync_capabilities.py --output data/capabilities.json` ausführen. Der Client akzeptiert nur HTTPS bzw. Loopback-HTTP, keine Redirects, prüft das Schema und ersetzt den lokalen Cache atomar erst nach erfolgreicher Validierung. Er kann in den bestehenden Projektstart oder Scheduler integriert werden; kein eigenständiger Scheduler wird gestartet. Für Gateway-Inferenz weiterhin `/v1/models` und `/v1/chat/completions` mit Free-Only-Header nutzen.

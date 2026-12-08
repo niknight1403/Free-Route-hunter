@@ -19,6 +19,8 @@ from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from quota_store import QuotaStore
 from circuit_store import CircuitStore
+from plugins.catalog_audit import eligible
+from plugins.capability_manifest import capability_manifest
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -256,6 +258,7 @@ class Budget:
 
 class UnifiedRouter:
     def __init__(self, config, db_path, *, env=None, transport=http_json, monotonic=time.monotonic):
+        self.capabilities = capability_manifest(config)
         self.env = os.environ if env is None else env
         self.transport, self.mono = transport, monotonic
         self.key = self.env.get('MASTER_ROUTER_KEY', '')
@@ -368,21 +371,11 @@ class UnifiedRouter:
                 return ()
             ids = []
             for m in response['data'][:2000]:
-                if not isinstance(m, dict):
+                if not eligible(m):
                     continue
-                model, pricing, arch = m.get('id'), m.get('pricing'), m.get('architecture')
-                if not isinstance(model,str) or not ID.fullmatch(model) or not model.endswith(':free'):
-                    continue
-                if not isinstance(pricing,dict) or not isinstance(arch,dict) or 'text' not in (arch.get('output_modalities') or []):
-                    continue
-                try:
-                    if not all(float(pricing[k]) == 0 for k in ('prompt','completion')):
-                        continue
-                    if any(float(v) != 0 for v in pricing.values()):
-                        continue
-                except (KeyError, ValueError, TypeError, OverflowError):
-                    continue
-                ids.append(model)
+                model = m['id']
+                if ID.fullmatch(model) and model.endswith(':free'):
+                    ids.append(model)
             self.catalog = tuple(sorted(set(ids))[:50])
             with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
                 conn.execute("INSERT INTO free_model_catalog VALUES ('openrouter', ?, ?) ON CONFLICT(provider) DO UPDATE SET fetched_at=excluded.fetched_at, models=excluded.models", (time.time(), json.dumps(self.catalog)))
@@ -596,6 +589,8 @@ class Handler(BaseHTTPRequestHandler):
             free_only=self.headers.get('X-Route-Hunter-Free-Only')=='1'
             if method=='GET' and self.path=='/health':
                 self._json(200,router.health())
+            elif method=='GET' and self.path=='/v1/capabilities':
+                self._json(200,router.capabilities)
             elif method=='GET' and self.path=='/v1/models':
                 self._json(200,router.models(free_only))
             elif method=='POST' and self.path=='/v1/chat/completions':

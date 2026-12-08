@@ -86,12 +86,13 @@ def test_discovery_accepts_only_free_text_and_cache(tmp_path,monkeypatch):
     def upstream(url,*_):
         calls.append(url)
         rows=[('vendor/free:free','0','0','text'),('vendor/paid:free','0','1','text'),
-              ('vendor/plain','0','0','text'),('vendor/audio:free','0','0','audio')]
+              ('vendor/plain','0','0','text'),('vendor/audio:free','0','0','audio'),
+              ('vendor/tiny-charge:free','0','1e-400','text')]
         return 200,{'data':[dict(id=m,pricing=dict(prompt=p,completion=c),architecture=dict(output_modalities=[a])) for m,p,c,a in rows]},None
     r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'cloud-fixture'},upstream)
     for _ in range(2):
         names=[m['id'] for m in r.models(True)['data']]
-        assert 'vendor/free:free' in names and not any('paid' in x or 'plain' in x or 'audio' in x for x in names)
+        assert 'vendor/free:free' in names and not any('paid' in x or 'plain' in x or 'audio' in x or 'tiny-charge' in x for x in names)
     assert len(calls)==1
 
 
@@ -116,6 +117,18 @@ def test_loopback_http_auth_headers_and_openai_sse(tmp_path,monkeypatch):
             headers={'Authorization':'Bearer unit-fixture','Content-Type':'application/json','X-Route-Hunter-Free-Only':'1'}
             with urllib.request.urlopen(urllib.request.Request(url+'/v1/models',headers=headers),timeout=3) as resp:
                 assert 'local' in [item['id'] for item in json.load(resp)['data']]
+            from scripts.sync_capabilities import synchronize
+            target = tmp_path / 'capabilities.json'
+            revision = synchronize(url, 'unit-fixture', target)
+            manifest = json.loads(target.read_text())
+            assert manifest['revision'] == revision
+            assert manifest['live_verified'] is False
+            assert len(manifest['routes']) == sum(len(v) for v in CONFIG['routes'].values())
+            assert all(row['cost'] == 0 and row['free_only'] for row in manifest['routes'])
+            before = target.read_bytes()
+            with pytest.raises(urllib.error.HTTPError):
+                synchronize(url, 'wrong-key', target)
+            assert target.read_bytes() == before
             body=json.dumps({**PAYLOAD,'stream':True}).encode()
             with urllib.request.urlopen(urllib.request.Request(url+'/v1/chat/completions',data=body,headers=headers),timeout=3) as resp:
                 assert resp.headers['X-Route-Hunter-Stage']=='2'
