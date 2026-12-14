@@ -72,3 +72,6 @@ services:
 
       - key: ROUTER_STARTUP_PUBLIC_PROBE
         value: "false"
+
+      - key: ROUTER_STARTUP_GATEWAY_ACCEPTANCE
+        value: "false"
