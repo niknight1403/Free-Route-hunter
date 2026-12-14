@@ -1,0 +1,156 @@
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from route_hunter_runner import _resolve_env_placeholders
+from unified_router import BASES, UnifiedRouter
+
+CONFIG = json.loads((Path(__file__).resolve().parents[1] / 'routes.json').read_text())
+PAYLOAD = {'model': 'free', 'messages': [{'role': 'user', 'content': 'public test'}]}
+REPLY = {'choices': [{'message': {'role': 'assistant', 'content': 'ok'}, 'finish_reason': 'stop'}]}
+ENV = {
+    'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED': 'true',
+    'ROUTER_KILO_FREE_ACCOUNT_CONFIRMED': 'true',
+    'ROUTER_KILO_PUBLIC_PROMPTS_ONLY': 'true',
+    'ROUTER_SAMBANOVA_FREE_ACCOUNT_CONFIRMED': 'true',
+    'ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED': 'true',
+    'KILO_API_KEY': 'fixture-kilo',
+    'SAMBANOVA_API_KEY': 'fixture-samba',
+    'CLOUDFLARE_API_TOKEN': 'fixture-cf',
+    'CLOUDFLARE_ACCOUNT_ID': 'a' * 32,
+}
+
+
+def make(tmp_path, env, transport, config=CONFIG):
+    return UnifiedRouter(_resolve_env_placeholders(copy.deepcopy(config)), tmp_path / 'ledger.db',
+                         env=env, transport=transport)
+
+
+@pytest.mark.parametrize('route,provider,key', [
+    ('kilo-free', 'kilo', 'KILO_API_KEY'),
+    ('sambanova-oss-free', 'sambanova', 'SAMBANOVA_API_KEY'),
+    ('sambanova-llama-free', 'sambanova', 'SAMBANOVA_API_KEY'),
+    ('cloudflare-oss-free', 'cloudflare', 'CLOUDFLARE_API_TOKEN'),
+    ('cloudflare-mistral-free', 'cloudflare', 'CLOUDFLARE_API_TOKEN'),
+])
+def test_pinned_routes(tmp_path, route, provider, key):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    r = make(tmp_path, ENV, upstream)
+    _, evidence, _ = r.chat({**PAYLOAD, 'model': route, 'base_url': 'https://invalid.example'}, free_only=True)
+    suffix = '/' + ENV['CLOUDFLARE_ACCOUNT_ID'] + '/ai/v1' if provider == 'cloudflare' else ''
+    assert calls[0][0] == BASES[provider] + suffix + '/chat/completions'
+    assert calls[0][2] == ENV[key]
+    assert 'base_url' not in calls[0][1]
+    assert evidence['costTier'] == 'free'
+    assert calls[0][1]['model'] == r.routes[route]['model']
+
+
+@pytest.mark.parametrize('flag', ['ROUTER_KILO_PUBLIC_PROMPTS_ONLY', 'ROUTER_KILO_FREE_ACCOUNT_CONFIRMED',
+                                  'ROUTER_SAMBANOVA_FREE_ACCOUNT_CONFIRMED', 'ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED',
+                                  'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED', 'CLOUDFLARE_ACCOUNT_ID'])
+def test_opt_in_required(tmp_path, flag):
+    r = make(tmp_path, {**ENV, flag: 'false'}, lambda *_: pytest.fail('unexpected upstream'))
+    provider = 'kilo' if 'KILO' in flag else 'sambanova' if 'SAMBANOVA' in flag else 'cloudflare'
+    if flag == 'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':
+        assert not any(r._configured(row) for row in r.routes.values() if row['stage'] == 1)
+    else:
+        assert not any(r._configured(row) for row in r.routes.values() if row['provider'] == provider)
+
+
+def test_shared_cooldown_and_cross_provider_fallback(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        if url.startswith(BASES['kilo']) or url.startswith(BASES['sambanova']):
+            return 429, None, '120'
+        return 200, REPLY, None
+    r = make(tmp_path, ENV, upstream)
+    assert r.chat(PAYLOAD, free_only=True)[1]['provider'] == 'cloudflare'
+    assert len(calls) == 3
+    r2 = make(tmp_path, ENV, upstream)
+    assert r2.chat(PAYLOAD, free_only=True)[1]['provider'] == 'cloudflare'
+    assert len(calls) == 4
+
+
+def test_reject_unlisted_model_or_wrong_key(tmp_path):
+    for field, value in [('model', 'paid-model'), ('key_env', 'MASTER_ROUTER_KEY')]:
+        cfg = copy.deepcopy(CONFIG)
+        row = next(r for r in cfg['unified_proxy']['routes'] if r['id'] == 'kilo-free')
+        row[field] = value
+        with pytest.raises(ValueError, match='not allowlisted'):
+            make(tmp_path, ENV, lambda *_: pytest.fail('unexpected upstream'), cfg)
+
+
+def test_anonymous_kilo_never_sends_credentials(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    r = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true', 'KILO_API_KEY': ''}, upstream)
+    assert r.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True)[1]['provider'] == 'kilo'
+    assert calls[0][2] == ''
+    r2 = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true'}, upstream)
+    r2.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True)
+    assert calls[1][2] == ''
+    r3 = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true',
+                          'ROUTER_KILO_PUBLIC_PROMPTS_ONLY': 'false'}, upstream)
+    assert not r3._configured(r3.routes['kilo-free'])
+
+
+def test_cloudflare_reject_if_busy(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(body)
+        return 200, REPLY, None
+    r = make(tmp_path, ENV, upstream)
+    r.chat({**PAYLOAD, 'model': 'cloudflare-oss-free', 'options': {'rejectIfBusy': False}}, free_only=True)
+    assert calls[0]['options'] == {'rejectIfBusy': True}
+
+
+def test_acceptance_rejects_paid_or_tools_only_selection():
+    from scripts.verify_gateway import verify
+    for route_ids, inference in [(('nanogpt-prepaid',), True), (('kilo-free',), False)]:
+        with pytest.raises(ValueError, match='Invalid free route'):
+            verify('http://127.0.0.1:1', 'test-router-key-1234567890',
+                   require_inference=inference, route_ids=route_ids)
+
+
+@pytest.mark.parametrize('route,model', [('nvidia-oss-free','openai/gpt-oss-120b'),
+    ('nvidia-llama-free','meta/llama-3.3-70b-instruct'),
+    ('nvidia-qwen-coder-free','qwen/qwen3-coder-480b-a35b-instruct')])
+def test_nvidia_development_only_pinned_route(tmp_path, route, model):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token, timeout))
+        return 200, REPLY, None
+    env = {**ENV, 'NVIDIA_API_KEY': 'fixture-nvidia', 'ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED': 'true',
+           'ROUTER_NVIDIA_DEVELOPMENT_ONLY': 'true'}
+    r = make(tmp_path, env, upstream)
+    assert r.chat({**PAYLOAD, 'model': route}, free_only=True)[1]['provider'] == 'nvidia'
+    assert calls[0][0] == 'https://integrate.api.nvidia.com/v1/chat/completions'
+    assert calls[0][1]['model'] == model and calls[0][2] == 'fixture-nvidia'
+    assert 0 < calls[0][3] <= 12
+    for flag in ('ROUTER_NVIDIA_DEVELOPMENT_ONLY', 'ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED'):
+        disabled = make(tmp_path, {**env, flag: 'false'}, lambda *_: pytest.fail('disabled provider'))
+        assert not disabled._configured(disabled.routes[route])
+
+
+def test_local_first_preserves_cloud_quota(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        return 200, REPLY, None
+    r = make(tmp_path, {**ENV, 'ROUTER_LOCAL_FIRST': 'true'}, upstream)
+    assert r.chat(PAYLOAD, free_only=True)[1]['local'] is True
+    assert calls == ['http://127.0.0.1:11434/v1/chat/completions']
+
+
+def test_cloudflare_120b_shares_provider_quota(tmp_path):
+    r = make(tmp_path, ENV, lambda *_: (200, REPLY, None))
+    assert r._free_quota(r.routes['cloudflare-oss120-free']) == r._free_quota(r.routes['cloudflare-oss-free'])
+    assert r.chat({**PAYLOAD, 'model': 'cloudflare-oss120-free'}, free_only=True)[1]['provider'] == 'cloudflare'

@@ -28,15 +28,26 @@ BASES = {
     'cerebras': 'https://api.cerebras.ai/v1',
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
     'openrouter': 'https://openrouter.ai/api/v1',
+    'kilo': 'https://ai-gateway.kilo.ai/api/v1',
+    'nvidia': 'https://integrate.api.nvidia.com/v1',
+    'sambanova': 'https://api.sambanova.ai/v1',
+    'cloudflare': 'https://api.cloudflare.com/client/v4/accounts',
     'nanogpt': 'https://api.nano-gpt.com/api/v1',
     'venice': 'https://api.venice.ai/api/v1',
 }
 TYPE_STAGE = {
-    1: {'groq': 'free_tier', 'cerebras': 'free_tier', 'google': 'free_tier', 'openrouter': 'aggregator'},
+    1: {'groq': 'free_tier', 'cerebras': 'free_tier', 'google': 'free_tier', 'openrouter': 'aggregator',
+        'kilo': 'aggregator', 'sambanova': 'free_tier', 'cloudflare': 'free_tier', 'nvidia': 'free_tier'},
     2: {'ollama': 'ollama_local'},
     3: {'openrouter': 'aggregator', 'nanogpt': 'aggregator', 'venice': 'aggregator'},
 }
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
+ADDITIONAL_FREE = {
+    'kilo': ('KILO_API_KEY', frozenset({'kilo-auto/free'})),
+    'nvidia': ('NVIDIA_API_KEY', frozenset({'openai/gpt-oss-120b', 'meta/llama-3.3-70b-instruct', 'qwen/qwen3-coder-480b-a35b-instruct'})),
+    'sambanova': ('SAMBANOVA_API_KEY', frozenset({'gpt-oss-120b', 'Meta-Llama-3.3-70B-Instruct'})),
+    'cloudflare': ('CLOUDFLARE_API_TOKEN', frozenset({'@cf/openai/gpt-oss-20b', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/openai/gpt-oss-120b'})),
+}
 ENV = re.compile(r'^[A-Z][A-Z0-9_]{0,95}$')
 MAX_BODY = 262_144
 MAX_RESPONSE = 2_000_000
@@ -268,6 +279,8 @@ class UnifiedRouter:
         self.confirmed_cloud = self.env.get('ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED') == 'true'
         self.ollama = _ollama_base(self.env.get('OLLAMA_BASE_URL') or 'http://127.0.0.1:11434')
         self.deadline = _limit(self.env, 'ROUTER_REQUEST_DEADLINE_S', 75, 4, 240)
+        self.cloud_timeout = _limit(self.env, 'ROUTER_CLOUD_TIMEOUT_S', 12, 4, 45)
+        self.local_first = self.env.get('ROUTER_LOCAL_FIRST') == 'true'
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
         self.state_dsn = self.env.get('ROUTER_STATE_DATABASE_URL', '')
@@ -306,10 +319,14 @@ class UnifiedRouter:
                     type(stage) is not int or stage not in TYPE_STAGE or not isinstance(p, str) or p not in TYPE_STAGE[stage] or
                     TYPE_STAGE[stage][p] != r.get('provider_type') or
                     r.get('cost_tier') != ('prepaid_payg' if stage == 3 else 'free') or
-                    not isinstance(model, str) or (model and not ID.fullmatch(model))):
+                    not isinstance(model, str) or (model and not (ID.fullmatch(model) or (p == 'cloudflare' and model in ADDITIONAL_FREE['cloudflare'][1])))):
                 raise ValueError('Invalid proxy route metadata')
             if p != 'ollama' and not ENV.fullmatch(str(r.get('key_env', ''))):
                 raise ValueError('Invalid BYOK environment name')
+            if p in ADDITIONAL_FREE:
+                expected_key, allowed_models = ADDITIONAL_FREE[p]
+                if r.get('key_env') != expected_key or model not in allowed_models:
+                    raise ValueError('Additional free provider model or key is not allowlisted')
             if stage == 1 and p == 'openrouter' and not (model == 'openrouter/free' or model.endswith(':free')):
                 raise ValueError('OpenRouter free stage must use an explicitly free model')
             if stage < 3 and not model:
@@ -327,7 +344,19 @@ class UnifiedRouter:
             return False
         if r['stage'] == 1 and r['provider'] != 'openrouter' and not self.confirmed_cloud:
             return False
-        return bool(r['model'] and (r['provider'] == 'ollama' or self.env.get(r['key_env'])))
+        provider = r['provider']
+        if provider in ADDITIONAL_FREE:
+            if self.env.get('ROUTER_' + provider.upper() + '_FREE_ACCOUNT_CONFIRMED') != 'true':
+                return False
+            if provider == 'nvidia' and self.env.get('ROUTER_NVIDIA_DEVELOPMENT_ONLY') != 'true':
+                return False
+            if provider == 'kilo' and self.env.get('ROUTER_KILO_PUBLIC_PROMPTS_ONLY') != 'true':
+                return False
+            if provider == 'cloudflare' and not re.fullmatch(r'[0-9a-fA-F]{32}', self.env.get('CLOUDFLARE_ACCOUNT_ID', '')):
+                return False
+        if provider == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true':
+            return bool(r['model'])
+        return bool(r['model'] and (provider == 'ollama' or self.env.get(r['key_env'])))
 
     def authorized(self, value, peer):
         if self.key:
@@ -402,7 +431,7 @@ class UnifiedRouter:
             rows = [r for r in rows if self._configured(r) and
                     (alias != 'local' or r['stage']==2) and
                     (r['stage']!=3 or not (free_only or alias in ('free','local')))]
-            return sorted(rows, key=lambda r: (r['stage'], self.states.get(r['id'], (0,0,0))[0],
+            return sorted(rows, key=lambda r: (0 if self.local_first and r['stage'] == 2 else r['stage'], self.states.get(r['id'], (0,0,0))[0],
                                                 self.states.get(r['id'], (0,0,0))[2] or 2_000))
 
     def _record(self, r, success, latency, status=200, retry=None):
@@ -463,7 +492,8 @@ class UnifiedRouter:
         provider = r['provider']
         # Conservative local ceilings, not a claim about upstream entitlements.
         defaults = {'openrouter': (20, 50), 'groq': (10, 100),
-                    'cerebras': (10, 100), 'google': (5, 50)}
+                    'cerebras': (10, 100), 'google': (5, 50),
+                    'kilo': (5, 30), 'sambanova': (10, 20), 'cloudflare': (5, 30), 'nvidia': (5, 25)}
         rpm, rpd = defaults.get(provider, (10, 50))
         prefix = 'ROUTER_' + provider.upper()
         return ('provider:' + provider,
@@ -497,13 +527,22 @@ class UnifiedRouter:
                     self.circuits.abandon(circuit_id, ticket)
                     continue
                 base = self.ollama if stage==2 else BASES[r['provider']]
-                token = '' if stage==2 else self.env[r['key_env']]
+                if r['provider'] == 'cloudflare':
+                    base += '/' + self.env['CLOUDFLARE_ACCOUNT_ID'] + '/ai/v1'
+                anonymous_kilo = r['provider'] == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true'
+                token = '' if stage == 2 or anonymous_kilo else self.env[r['key_env']]
+                if r['provider'] == 'cloudflare':
+                    wire_options = {'rejectIfBusy': True}
+                else:
+                    wire_options = None
                 wire = {**payload,'model':r['model']}
+                if wire_options is not None:
+                    wire['options'] = wire_options
                 if r['provider']=='openrouter' and stage==1:
                     wire['provider']={'max_price': {'prompt':0, 'completion':0}}
                 start=self.mono()
                 try:
-                    status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else 6 if stage==1 else 9))
+                    status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else self.cloud_timeout if stage==1 else 9))
                 except (TimeoutError, OSError):
                     status, response, retry = 599, None, None
                 except Exception:

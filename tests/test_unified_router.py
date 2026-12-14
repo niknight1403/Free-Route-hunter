@@ -333,3 +333,26 @@ def test_cloud_rejects_weak_auth_before_state(tmp_path, monkeypatch, auth_env):
         with pytest.raises(ValueError, match='non-keyless master key'):
             router(tmp_path, monkeypatch, env, lambda *_: pytest.fail('upstream must not be called'))
     assert not (tmp_path / 'ledger.db').exists()
+
+
+def test_two_pass_gateway_acceptance_uses_real_http_without_inference(tmp_path, monkeypatch):
+    from scripts.verify_gateway import verify
+    key = "test-router-key-1234567890"
+    def forbidden(*args):
+        pytest.fail("tools-only smoke must not call any upstream model")
+    r = router(tmp_path, monkeypatch, {"MASTER_ROUTER_KEY": key}, forbidden)
+    with RouterHTTPServer(("127.0.0.1", 0), r) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            result = verify(url, key, require_inference=False)
+            assert result["tools_verified"] is True
+            assert result["inference_verified"] is False
+            assert len(result["passes"]) == 2
+            assert all(p["tools_verified"] and not p["inference_verified"] for p in result["passes"])
+            with pytest.raises(urllib.error.HTTPError):
+                verify(url, "wrong-test-key-1234567890", require_inference=False)
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
