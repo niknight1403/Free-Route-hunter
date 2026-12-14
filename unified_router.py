@@ -28,7 +28,8 @@ BASES = {
     'cerebras': 'https://api.cerebras.ai/v1',
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
     'openrouter': 'https://openrouter.ai/api/v1',
-    'kilo': 'https://ai-gateway.kilo.ai/api/v1',
+    'kilo': 'https://api.kilo.ai/api/gateway',
+    'ovh': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1',
     'nvidia': 'https://integrate.api.nvidia.com/v1',
     'sambanova': 'https://api.sambanova.ai/v1',
     'cloudflare': 'https://api.cloudflare.com/client/v4/accounts',
@@ -37,13 +38,14 @@ BASES = {
 }
 TYPE_STAGE = {
     1: {'groq': 'free_tier', 'cerebras': 'free_tier', 'google': 'free_tier', 'openrouter': 'aggregator',
-        'kilo': 'aggregator', 'sambanova': 'free_tier', 'cloudflare': 'free_tier', 'nvidia': 'free_tier'},
+        'kilo': 'aggregator', 'sambanova': 'free_tier', 'cloudflare': 'free_tier', 'nvidia': 'free_tier', 'ovh': 'free_tier'},
     2: {'ollama': 'ollama_local'},
     3: {'openrouter': 'aggregator', 'nanogpt': 'aggregator', 'venice': 'aggregator'},
 }
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
 ADDITIONAL_FREE = {
     'kilo': ('KILO_API_KEY', frozenset({'kilo-auto/free'})),
+    'ovh': ('OVH_ANONYMOUS_UNUSED', frozenset({'gpt-oss-20b', 'gpt-oss-120b', 'Meta-Llama-3_3-70B-Instruct'})),
     'nvidia': ('NVIDIA_API_KEY', frozenset({'openai/gpt-oss-120b', 'meta/llama-3.3-70b-instruct', 'qwen/qwen3-coder-480b-a35b-instruct'})),
     'sambanova': ('SAMBANOVA_API_KEY', frozenset({'gpt-oss-120b', 'Meta-Llama-3.3-70B-Instruct'})),
     'cloudflare': ('CLOUDFLARE_API_TOKEN', frozenset({'@cf/openai/gpt-oss-20b', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/openai/gpt-oss-120b'})),
@@ -355,6 +357,8 @@ class UnifiedRouter:
                 return False
             if provider == 'cloudflare' and not re.fullmatch(r'[0-9a-fA-F]{32}', self.env.get('CLOUDFLARE_ACCOUNT_ID', '')):
                 return False
+        if provider == 'ovh':
+            return self.env.get('ROUTER_OVH_ANONYMOUS_TEST_ONLY') == 'true'
         if provider == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true':
             return bool(r['model'])
         return bool(r['model'] and (provider == 'ollama' or self.env.get(r['key_env'])))
@@ -442,7 +446,7 @@ class UnifiedRouter:
 
     def _candidates(self, alias, free_only):
         if alias in ALIASES:
-            rows = list(self.routes.values())
+            rows = [r for r in self.routes.values() if r['provider'] != 'ovh']
         elif alias in self.routes:
             rows = [self.routes[alias]]
         elif alias.endswith(':free') and alias in self._discovery():
@@ -517,7 +521,7 @@ class UnifiedRouter:
         # Conservative local ceilings, not a claim about upstream entitlements.
         defaults = {'openrouter': (20, 50), 'groq': (10, 100),
                     'cerebras': (10, 100), 'google': (5, 50),
-                    'kilo': (5, 30), 'sambanova': (10, 20), 'cloudflare': (5, 30), 'nvidia': (5, 25)}
+                    'kilo': (5, 30), 'sambanova': (10, 20), 'cloudflare': (5, 30), 'nvidia': (5, 25), 'ovh': (2, 30)}
         rpm, rpd = defaults.get(provider, (10, 50))
         prefix = 'ROUTER_' + provider.upper()
         return ('provider:' + provider,
@@ -554,7 +558,7 @@ class UnifiedRouter:
                 if r['provider'] == 'cloudflare':
                     base += '/' + self.env['CLOUDFLARE_ACCOUNT_ID'] + '/ai/v1'
                 anonymous_kilo = r['provider'] == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true'
-                token = '' if stage == 2 or anonymous_kilo else self.env[r['key_env']]
+                token = '' if stage == 2 or anonymous_kilo or r['provider'] == 'ovh' else self.env[r['key_env']]
                 if r['provider'] == 'cloudflare':
                     wire_options = {'rejectIfBusy': True}
                 else:

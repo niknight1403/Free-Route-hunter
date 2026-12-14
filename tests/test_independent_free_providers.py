@@ -200,7 +200,7 @@ def test_route_status_real_http_auth_and_no_secret(tmp_path):
                 raw = response.read().decode()
                 data = json.loads(raw)
             assert not calls and 'fixture-' not in raw and 'route-status-test-key' not in raw
-            assert len(data['providers']) == 8
+            assert len(data['providers']) == 9
             assert all(row['lastObserved'] is None for row in data['routes'])
             assert all(row['costTier'] == 'free' for row in data['routes'])
             r.chat({**PAYLOAD, 'model': 'sambanova-oss-free'}, free_only=True)
@@ -212,3 +212,37 @@ def test_route_status_real_http_auth_and_no_secret(tmp_path):
         finally:
             server.shutdown()
             t.join(timeout=3)
+
+
+@pytest.mark.parametrize('route,model', [('ovh-oss20-free','gpt-oss-20b'),
+    ('ovh-oss120-free','gpt-oss-120b'), ('ovh-llama-free','Meta-Llama-3_3-70B-Instruct')])
+def test_ovh_is_keyless_explicit_only(tmp_path, route, model):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    env = {**ENV, 'ROUTER_OVH_FREE_ACCOUNT_CONFIRMED': 'true', 'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true',
+           'OVH_ANONYMOUS_UNUSED': 'fixture-must-not-send', 'OVH_API_KEY': 'fixture-must-not-send'}
+    r = make(tmp_path, env, upstream)
+    assert not any(row['provider'] == 'ovh' for row in r._candidates('free', True))
+    assert r.chat({**PAYLOAD, 'model': route}, free_only=True)[1]['provider'] == 'ovh'
+    assert calls[0][0] == 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions'
+    assert calls[0][1]['model'] == model and calls[0][2] == ''
+    for flag in ('ROUTER_OVH_FREE_ACCOUNT_CONFIRMED', 'ROUTER_OVH_ANONYMOUS_TEST_ONLY'):
+        disabled = make(tmp_path, {**env, flag: 'false'}, upstream)
+        assert not disabled._configured(disabled.routes[route])
+
+
+def test_anonymous_probe_uses_fixed_public_input(monkeypatch):
+    from scripts import probe_anonymous
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    monkeypatch.setattr(probe_anonymous, 'http_json', upstream)
+    assert probe_anonymous.probe('kilo')['inferenceVerified'] is True
+    assert calls[0][0] == 'https://api.kilo.ai/api/gateway/chat/completions'
+    assert calls[0][2] == ''
+    assert calls[0][1]['messages'] == [{'role': 'user', 'content': 'Reply with a short greeting.'}]
+    monkeypatch.setattr(probe_anonymous, 'http_json', lambda *_: (429, None, None))
+    assert not probe_anonymous.probe('ovh')['inferenceVerified']

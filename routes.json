@@ -148,6 +148,33 @@
         "key_env": "CLOUDFLARE_API_TOKEN"
       },
       {
+        "id": "ovh-oss20-free",
+        "provider": "ovh",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "gpt-oss-20b",
+        "key_env": "OVH_ANONYMOUS_UNUSED"
+      },
+      {
+        "id": "ovh-oss120-free",
+        "provider": "ovh",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "gpt-oss-120b",
+        "key_env": "OVH_ANONYMOUS_UNUSED"
+      },
+      {
+        "id": "ovh-llama-free",
+        "provider": "ovh",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "Meta-Llama-3_3-70B-Instruct",
+        "key_env": "OVH_ANONYMOUS_UNUSED"
+      },
+      {
         "id": "ollama-coder",
         "provider": "ollama",
         "provider_type": "ollama_local",
