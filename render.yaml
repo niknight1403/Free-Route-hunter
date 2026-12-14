@@ -33,3 +33,20 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY
         sync: false
+
+      - key: KILO_API_KEY
+        sync: false
+      - key: SAMBANOVA_API_KEY
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: ROUTER_KILO_FREE_ACCOUNT_CONFIRMED
+        value: "false"
+      - key: ROUTER_KILO_PUBLIC_PROMPTS_ONLY
+        value: "false"
+      - key: ROUTER_SAMBANOVA_FREE_ACCOUNT_CONFIRMED
+        value: "false"
+      - key: ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED
+        value: "false"

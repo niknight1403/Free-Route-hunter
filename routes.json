@@ -2,7 +2,7 @@
   "$schema": "https://free-route-hunter.local/schemas/routes-v1.json",
   "meta": {
     "name": "Free Route Hunter",
-    "version": "2.1.1",
+    "version": "2.2.0",
     "policy": "STRICT_FREE_ONLY",
     "currency": "EUR",
     "max_cost_per_request": 0,
@@ -25,7 +25,8 @@
     },
     "last_manual_route_update": "2026-12-08",
     "last_manual_route_source": "https://openrouter.ai/recursive/flint-v1.1%3Afree",
-    "last_manual_route_note": "Flint 1.1 replaces Flint 1.0; provider listing checked, authenticated inference not yet verified. Full API catalog timestamp remains unchanged."
+    "last_manual_route_note": "Flint 1.1 replaces Flint 1.0; provider listing checked, authenticated inference not yet verified. Full API catalog timestamp remains unchanged.",
+    "independent_provider_review": "2026-12-14; documentation only; new routes require account-specific confirmation and credentials"
   },
   "unified_proxy": {
     "routes": [
@@ -64,6 +65,51 @@
         "cost_tier": "free",
         "model": "openrouter/free",
         "key_env": "OPENROUTER_API_KEY"
+      },
+      {
+        "id": "kilo-free",
+        "provider": "kilo",
+        "provider_type": "aggregator",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "kilo-auto/free",
+        "key_env": "KILO_API_KEY"
+      },
+      {
+        "id": "sambanova-oss-free",
+        "provider": "sambanova",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "gpt-oss-120b",
+        "key_env": "SAMBANOVA_API_KEY"
+      },
+      {
+        "id": "sambanova-llama-free",
+        "provider": "sambanova",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "Meta-Llama-3.3-70B-Instruct",
+        "key_env": "SAMBANOVA_API_KEY"
+      },
+      {
+        "id": "cloudflare-oss-free",
+        "provider": "cloudflare",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "@cf/openai/gpt-oss-20b",
+        "key_env": "CLOUDFLARE_API_TOKEN"
+      },
+      {
+        "id": "cloudflare-mistral-free",
+        "provider": "cloudflare",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "@cf/mistralai/mistral-small-3.1-24b-instruct",
+        "key_env": "CLOUDFLARE_API_TOKEN"
       },
       {
         "id": "ollama-coder",
