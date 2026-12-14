@@ -258,3 +258,39 @@ def test_probe_shape_does_not_expose_provider_text():
                      'hasReasoning': True, 'hasError': True}
     assert secret not in json.dumps(shape)
     assert response_shape({'choices': [{'finish_reason': secret}]})['finishReason'] is None
+
+
+def test_production_public_probe_is_opt_in_and_restart_bounded(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    disabled = make(tmp_path, {}, upstream)
+    assert disabled.run_startup_public_probes() == []
+    env = {'ROUTER_STARTUP_PUBLIC_PROBE': 'true', 'KILO_API_KEY': 'fixture-not-sent',
+           'OVH_API_KEY': 'fixture-not-sent'}
+    r = make(tmp_path, env, upstream)
+    results = r.run_startup_public_probes()
+    assert len(results) == 2 and all(x['inferenceVerified'] for x in results)
+    assert all(not x[2] and x[1]['messages'] == [{'role': 'user', 'content': 'Reply with a short greeting.'}]
+               for x in calls)
+    assert not r._configured(r.routes['kilo-free'])
+    assert not r._configured(r.routes['ovh-oss20-free'])
+    assert len(r.route_status()['startupPublicProbes']) == 2
+    assert all(row['lastObserved'] is None for row in r.route_status()['routes'])
+    restarted = make(tmp_path, env, upstream)
+    assert all(x['state'] == 'quota_or_cooldown' and not x['inferenceVerified']
+               for x in restarted.run_startup_public_probes())
+    assert len(calls) == 2
+
+
+def test_production_probe_honors_shared_cooldown(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        return (429, None, '180') if url.startswith(BASES['kilo']) else (200, REPLY, None)
+    r = make(tmp_path, {'ROUTER_STARTUP_PUBLIC_PROBE': 'true'}, upstream)
+    results = r.run_startup_public_probes()
+    assert not results[0]['inferenceVerified'] and results[1]['inferenceVerified']
+    assert not r.quota_store.reserve('provider:kilo', 5, 30)
+    assert len(calls) == 2
