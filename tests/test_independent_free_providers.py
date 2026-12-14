@@ -118,3 +118,39 @@ def test_acceptance_rejects_paid_or_tools_only_selection():
         with pytest.raises(ValueError, match='Invalid free route'):
             verify('http://127.0.0.1:1', 'test-router-key-1234567890',
                    require_inference=inference, route_ids=route_ids)
+
+
+@pytest.mark.parametrize('route,model', [('nvidia-oss-free','openai/gpt-oss-120b'),
+    ('nvidia-llama-free','meta/llama-3.3-70b-instruct'),
+    ('nvidia-qwen-coder-free','qwen/qwen3-coder-480b-a35b-instruct')])
+def test_nvidia_development_only_pinned_route(tmp_path, route, model):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token, timeout))
+        return 200, REPLY, None
+    env = {**ENV, 'NVIDIA_API_KEY': 'fixture-nvidia', 'ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED': 'true',
+           'ROUTER_NVIDIA_DEVELOPMENT_ONLY': 'true'}
+    r = make(tmp_path, env, upstream)
+    assert r.chat({**PAYLOAD, 'model': route}, free_only=True)[1]['provider'] == 'nvidia'
+    assert calls[0][0] == 'https://integrate.api.nvidia.com/v1/chat/completions'
+    assert calls[0][1]['model'] == model and calls[0][2] == 'fixture-nvidia'
+    assert 0 < calls[0][3] <= 12
+    for flag in ('ROUTER_NVIDIA_DEVELOPMENT_ONLY', 'ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED'):
+        disabled = make(tmp_path, {**env, flag: 'false'}, lambda *_: pytest.fail('disabled provider'))
+        assert not disabled._configured(disabled.routes[route])
+
+
+def test_local_first_preserves_cloud_quota(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        return 200, REPLY, None
+    r = make(tmp_path, {**ENV, 'ROUTER_LOCAL_FIRST': 'true'}, upstream)
+    assert r.chat(PAYLOAD, free_only=True)[1]['local'] is True
+    assert calls == ['http://127.0.0.1:11434/v1/chat/completions']
+
+
+def test_cloudflare_120b_shares_provider_quota(tmp_path):
+    r = make(tmp_path, ENV, lambda *_: (200, REPLY, None))
+    assert r._free_quota(r.routes['cloudflare-oss120-free']) == r._free_quota(r.routes['cloudflare-oss-free'])
+    assert r.chat({**PAYLOAD, 'model': 'cloudflare-oss120-free'}, free_only=True)[1]['provider'] == 'cloudflare'

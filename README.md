@@ -75,3 +75,12 @@ Kilo anonymous mode: on a dedicated public-data router only, set `ROUTER_KILO_AN
 ## Two-pass gateway acceptance
 
 Set `FREE_ROUTE_HUNTER_BASE_URL` and `FREE_ROUTE_HUNTER_API_KEY` in the server environment and run `python -m scripts.verify_gateway`. Two authenticated HTTP passes verify catalog revision, tools, free-tier inference and route headers. `--tools-only` deliberately omits inference. Use `--route kilo-free --route cloudflare-oss-free` to additionally require both named routes to pass twice; only configured, explicitly free cloud routes from the local catalog can be selected. A missing route, quota failure or invalid completion fails acceptance. The script prints no credentials or provider replies. CI loopback tests do not establish live upstream availability.
+
+### Additional development and quota-saving routes
+
+- NVIDIA NIM Developer API: `openai/gpt-oss-120b`, `meta/llama-3.3-70b-instruct`, `qwen/qwen3-coder-480b-a35b-instruct` via the pinned `https://integrate.api.nvidia.com/v1` endpoint. [Developer catalog](https://build.nvidia.com/openai/gpt-oss-120b). Set `NVIDIA_API_KEY`, `ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED=true` and `ROUTER_NVIDIA_DEVELOPMENT_ONLY=true` only for an authorized development/testing instance with a confirmed no-billing entitlement, and the existing global confirmation. Preview availability is not a permanent or production entitlement. Local conservative shared limit: 5 RPM / 25 RPD before safety margin; not a provider quota guarantee.
+- Cloudflare GPT-OSS 120B: `@cf/openai/gpt-oss-120b`; shares the existing Cloudflare quota. [API compatibility](https://developers.cloudflare.com/workers-ai/changelog/).
+- `ROUTER_LOCAL_FIRST=true` prioritizes the existing private Ollama routes before cloud providers for automatic aliases; default remains cloud-first. Only installed local models should be configured, never Ollama cloud model tags. Local compute/electricity is not necessarily free.
+- `ROUTER_CLOUD_TIMEOUT_S` (4–45, default 12) gives slower reasoning models a better chance to answer; overall request deadline is unchanged. Individual calls cannot exceed the remaining deadline. New provider availability requires authenticated live acceptance.
+
+Not included as automatic free external routes: OpenCode free chat (officially restricted to OpenCode clients), Mistral Free (no inference API allowance), Hugging Face Inference Providers (paid credits/plan required for free accounts), and LLM7 (current free entitlement not sufficiently confirmed). Respect all provider terms and quotas.

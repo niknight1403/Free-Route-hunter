@@ -55,7 +55,8 @@
                   "venice",
                   "kilo",
                   "sambanova",
-                  "cloudflare"
+                  "cloudflare",
+                  "nvidia"
                 ]
               },
               "provider_type": {
@@ -170,7 +171,8 @@
                         "openrouter",
                         "kilo",
                         "sambanova",
-                        "cloudflare"
+                        "cloudflare",
+                        "nvidia"
                       ]
                     }
                   }

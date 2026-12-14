@@ -53,3 +53,14 @@ services:
 
       - key: ROUTER_KILO_ANONYMOUS_FREE
         value: "false"
+
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED
+        value: "false"
+      - key: ROUTER_NVIDIA_DEVELOPMENT_ONLY
+        value: "false"
+      - key: ROUTER_LOCAL_FIRST
+        value: "false"
+      - key: ROUTER_CLOUD_TIMEOUT_S
+        value: "12"

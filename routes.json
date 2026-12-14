@@ -112,6 +112,42 @@
         "key_env": "CLOUDFLARE_API_TOKEN"
       },
       {
+        "id": "nvidia-oss-free",
+        "provider": "nvidia",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "openai/gpt-oss-120b",
+        "key_env": "NVIDIA_API_KEY"
+      },
+      {
+        "id": "nvidia-llama-free",
+        "provider": "nvidia",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "meta/llama-3.3-70b-instruct",
+        "key_env": "NVIDIA_API_KEY"
+      },
+      {
+        "id": "nvidia-qwen-coder-free",
+        "provider": "nvidia",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "qwen/qwen3-coder-480b-a35b-instruct",
+        "key_env": "NVIDIA_API_KEY"
+      },
+      {
+        "id": "cloudflare-oss120-free",
+        "provider": "cloudflare",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "@cf/openai/gpt-oss-120b",
+        "key_env": "CLOUDFLARE_API_TOKEN"
+      },
+      {
         "id": "ollama-coder",
         "provider": "ollama",
         "provider_type": "ollama_local",
