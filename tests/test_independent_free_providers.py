@@ -241,7 +241,7 @@ def test_anonymous_probe_uses_fixed_public_input(monkeypatch):
         return 200, REPLY, None
     monkeypatch.setattr(probe_anonymous, 'http_json', upstream)
     assert probe_anonymous.probe('kilo')['inferenceVerified'] is True
-    assert calls[0][0] == 'https://api.kilo.ai/api/gateway/chat/completions'
+    assert calls[0][0] == 'https://ai-gateway.kilo.ai/api/v1/chat/completions'
     assert calls[0][2] == ''
     assert calls[0][1]['messages'] == [{'role': 'user', 'content': 'Reply with a short greeting.'}]
     monkeypatch.setattr(probe_anonymous, 'http_json', lambda *_: (429, None, None))
