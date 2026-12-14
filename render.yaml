@@ -64,3 +64,8 @@ services:
         value: "false"
       - key: ROUTER_CLOUD_TIMEOUT_S
         value: "12"
+
+      - key: ROUTER_OVH_FREE_ACCOUNT_CONFIRMED
+        value: "false"
+      - key: ROUTER_OVH_ANONYMOUS_TEST_ONLY
+        value: "false"

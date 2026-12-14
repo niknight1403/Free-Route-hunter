@@ -56,7 +56,8 @@
                   "kilo",
                   "sambanova",
                   "cloudflare",
-                  "nvidia"
+                  "nvidia",
+                  "ovh"
                 ]
               },
               "provider_type": {
@@ -172,7 +173,8 @@
                         "kilo",
                         "sambanova",
                         "cloudflare",
-                        "nvidia"
+                        "nvidia",
+                        "ovh"
                       ]
                     }
                   }
