@@ -28,7 +28,7 @@ BASES = {
     'cerebras': 'https://api.cerebras.ai/v1',
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
     'openrouter': 'https://openrouter.ai/api/v1',
-    'kilo': 'https://api.kilo.ai/api/gateway',
+    'kilo': 'https://ai-gateway.kilo.ai/api/v1',
     'ovh': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1',
     'nvidia': 'https://integrate.api.nvidia.com/v1',
     'sambanova': 'https://api.sambanova.ai/v1',
