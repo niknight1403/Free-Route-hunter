@@ -44,6 +44,9 @@ def test_postgres_quota_concurrency_and_restart(postgres):
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda s: s.reserve(scope, 3, 10, now=now), stores))
     assert sum(results) == 3
+    snapshot = stores[0].snapshot([(scope, 3, 10)], now=now)[scope]
+    assert snapshot["rpmRemaining"] == 0 and snapshot["rpdRemaining"] == 5
+    assert snapshot["eligible"] is False
     restarted = QuotaStore(path, dsn=dsn)
     assert not restarted.reserve(scope, 3, 10, now=now)
     restarted.cooldown(scope, 180, now=now)

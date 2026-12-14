@@ -37,6 +37,19 @@ class QuotaStoreTests(unittest.TestCase):
         self.assertTrue(second.reserve("other", 10, now=1119))
         self.assertTrue(second.reserve("provider", 10, now=1120))
 
+    def test_snapshot_is_read_only_and_respects_rolling_window(self):
+        self.assertTrue(self.store.reserve("provider", 3, 10, now=1000))
+        self.store.cooldown("provider", 120, now=1000)
+        first = self.store.snapshot([("provider", 3, 10)], now=1030)["provider"]
+        self.assertEqual(first["rpmRemaining"], 2)
+        self.assertEqual(first["rpdRemaining"], 7)
+        self.assertEqual(first["cooldownSeconds"], 90)
+        self.assertFalse(first["eligible"])
+        self.assertEqual(first, self.store.snapshot([("provider", 3, 10)], now=1030)["provider"])
+        later = self.store.snapshot([("provider", 3, 10)], now=87400)["provider"]
+        self.assertEqual(later["rpdRemaining"], 8)
+        self.assertTrue(later["eligible"])
+
 
 if __name__ == "__main__":
     unittest.main()

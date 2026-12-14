@@ -154,3 +154,61 @@ def test_cloudflare_120b_shares_provider_quota(tmp_path):
     r = make(tmp_path, ENV, lambda *_: (200, REPLY, None))
     assert r._free_quota(r.routes['cloudflare-oss120-free']) == r._free_quota(r.routes['cloudflare-oss-free'])
     assert r.chat({**PAYLOAD, 'model': 'cloudflare-oss120-free'}, free_only=True)[1]['provider'] == 'cloudflare'
+
+
+@pytest.mark.parametrize('status', [401, 402])
+def test_provider_account_failure_skips_other_models(tmp_path, status):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        if url.startswith(BASES['sambanova']):
+            return status, None, None
+        return 200, REPLY, None
+    env = {**ENV, 'KILO_API_KEY': '', 'ROUTER_KILO_ANONYMOUS_FREE': 'false'}
+    r = make(tmp_path, env, upstream)
+    assert r.chat(PAYLOAD, free_only=True)[1]['provider'] == 'cloudflare'
+    assert len(calls) == 2
+    r2 = make(tmp_path, env, upstream)
+    assert r2.chat(PAYLOAD, free_only=True)[1]['provider'] == 'cloudflare'
+    assert len(calls) == 3
+    status_data = r2.route_status()
+    samba = next(p for p in status_data['providers'] if p['provider'] == 'sambanova')
+    assert samba['cooldownSeconds'] > 0 and not samba['eligible']
+    assert not status_data['liveProbePerformed']
+
+
+def test_route_status_real_http_auth_and_no_secret(tmp_path):
+    import threading
+    import urllib.request
+    import urllib.error
+    from unified_router import RouterHTTPServer
+    calls = []
+    def upstream(*args):
+        calls.append(args)
+        return 200, REPLY, None
+    r = make(tmp_path, {**ENV, 'MASTER_ROUTER_KEY': 'route-status-test-key'}, upstream)
+    with RouterHTTPServer(('127.0.0.1', 0), r) as server:
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            url = f'http://127.0.0.1:{server.server_port}/v1/routes/status'
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(url, timeout=3)
+            assert err.value.code == 401
+            req = urllib.request.Request(url, headers={'Authorization': 'Bearer route-status-test-key'})
+            with urllib.request.urlopen(req, timeout=3) as response:
+                raw = response.read().decode()
+                data = json.loads(raw)
+            assert not calls and 'fixture-' not in raw and 'route-status-test-key' not in raw
+            assert len(data['providers']) == 8
+            assert all(row['lastObserved'] is None for row in data['routes'])
+            assert all(row['costTier'] == 'free' for row in data['routes'])
+            r.chat({**PAYLOAD, 'model': 'sambanova-oss-free'}, free_only=True)
+            with urllib.request.urlopen(req, timeout=3) as response:
+                data = json.load(response)
+            row = next(row for row in data['routes'] if row['id'] == 'sambanova-oss-free')
+            assert row['lastObserved']['success'] is True
+            assert len(calls) == 1
+        finally:
+            server.shutdown()
+            t.join(timeout=3)

@@ -84,3 +84,7 @@ Set `FREE_ROUTE_HUNTER_BASE_URL` and `FREE_ROUTE_HUNTER_API_KEY` in the server e
 - `ROUTER_CLOUD_TIMEOUT_S` (4–45, default 12) gives slower reasoning models a better chance to answer; overall request deadline is unchanged. Individual calls cannot exceed the remaining deadline. New provider availability requires authenticated live acceptance.
 
 Not included as automatic free external routes: OpenCode free chat (officially restricted to OpenCode clients), Mistral Free (no inference API allowance), Hugging Face Inference Providers (paid credits/plan required for free accounts), and LLM7 (current free entitlement not sufficiently confirmed). Respect all provider terms and quotas.
+
+## Free route readiness and quota diagnostics
+
+Authenticated `GET /v1/routes/status` shows configured free/local routes, local eligibility, per-provider rolling RPM and RPD ceilings/remaining attempts (including the existing 15% safety reserve), persisted provider cooldowns, and the most recent response-contract outcome since process start. It never makes upstream requests, returns no credentials, and excludes prepaid routes. It is not a live health probe: configured/eligible is not proof of working inference, and local Ollama may be unreachable. Use `scripts.verify_gateway` for actual live acceptance. A free provider's HTTP 401/402 now pauses that provider for 15 minutes across models and processes; HTTP 403/451 still stops the request to respect explicit restrictions. Local quotas are not provider entitlements.
