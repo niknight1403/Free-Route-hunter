@@ -21,10 +21,12 @@ from quota_store import QuotaStore
 from circuit_store import CircuitStore
 from plugins.catalog_audit import eligible
 from plugins.capability_manifest import capability_manifest
-from plugins.tool_gateway import TOOLS, execute_tool
+from plugins.tool_gateway import TOOLS, execute_tool, available_tools
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
+    'zai': 'https://api.z.ai/api/paas/v4',
+    'typhoon': 'https://api.opentyphoon.ai/v1',
     'cerebras': 'https://api.cerebras.ai/v1',
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
     'openrouter': 'https://openrouter.ai/api/v1',
@@ -38,12 +40,14 @@ BASES = {
 }
 TYPE_STAGE = {
     1: {'groq': 'free_tier', 'cerebras': 'free_tier', 'google': 'free_tier', 'openrouter': 'aggregator',
-        'kilo': 'aggregator', 'sambanova': 'free_tier', 'cloudflare': 'free_tier', 'nvidia': 'free_tier', 'ovh': 'free_tier'},
+        'kilo': 'aggregator', 'sambanova': 'free_tier', 'cloudflare': 'free_tier', 'nvidia': 'free_tier', 'ovh': 'free_tier', 'zai': 'free_tier', 'typhoon': 'free_tier'},
     2: {'ollama': 'ollama_local'},
     3: {'openrouter': 'aggregator', 'nanogpt': 'aggregator', 'venice': 'aggregator'},
 }
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
 ADDITIONAL_FREE = {
+    'zai': ('ZAI_API_KEY', frozenset({'glm-4.7-flash', 'glm-4.5-flash'})),
+    'typhoon': ('TYPHOON_API_KEY', frozenset({'typhoon-v2.5-30b-a3b-instruct', 'typhoon-v2.1-12b-instruct'})),
     'kilo': ('KILO_API_KEY', frozenset({'kilo-auto/free'})),
     'ovh': ('OVH_ANONYMOUS_UNUSED', frozenset({'gpt-oss-20b', 'gpt-oss-120b', 'Meta-Llama-3_3-70B-Instruct'})),
     'nvidia': ('NVIDIA_API_KEY', frozenset({'openai/gpt-oss-120b', 'meta/llama-3.3-70b-instruct', 'qwen/qwen3-coder-480b-a35b-instruct'})),
@@ -54,7 +58,8 @@ ENV = re.compile(r'^[A-Z][A-Z0-9_]{0,95}$')
 MAX_BODY = 262_144
 MAX_RESPONSE = 2_000_000
 ALIASES = ('auto', 'free', 'local')
-PUBLIC_ONLY_PROVIDERS = frozenset({'kilo', 'ovh'})
+PUBLIC_ONLY_PROVIDERS = frozenset({'kilo', 'ovh', 'zai', 'typhoon'})
+QUARANTINED_PROVIDERS = frozenset({'cerebras'})
 
 
 class HTTPProblem(Exception):
@@ -349,6 +354,12 @@ class UnifiedRouter:
         if r['stage'] == 3 and not (self.prepaid and r['input_price'] and r['output_price']):
             return False
         provider = r['provider']
+        if provider in QUARANTINED_PROVIDERS:
+            return False
+        if r['id'] in ('ollama-coder-tiny', 'ollama-coder-light') and self.env.get('ROUTER_OLLAMA_EXTRA_MODELS') != 'true':
+            return False
+        if provider == 'ollama' and 'cloud' in r['model'].lower():
+            return False
         # Only the pinned anonymous Kilo route has its own independent opt-in.
         # Account-based providers still require global free-entitlement confirmation.
         anonymous_kilo = (provider == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true')
@@ -393,6 +404,7 @@ class UnifiedRouter:
                              'eligibleLocally': bool(configured and self._available(r) and
                                                      (quota is None or quota['eligible'])),
                              'publicOnly': r['provider'] in PUBLIC_ONLY_PROVIDERS,
+                             'quarantined': r['provider'] in QUARANTINED_PROVIDERS,
                              'lastObserved': dict(observed) if observed else None})
             return {'schemaVersion': 1, 'liveProbePerformed': False,
                     'observationsSinceProcessStart': True,
@@ -627,7 +639,7 @@ class UnifiedRouter:
         # Conservative local ceilings, not a claim about upstream entitlements.
         defaults = {'openrouter': (20, 50), 'groq': (10, 100),
                     'cerebras': (10, 100), 'google': (5, 50),
-                    'kilo': (5, 30), 'sambanova': (10, 20), 'cloudflare': (5, 30), 'nvidia': (5, 25), 'ovh': (2, 30)}
+                    'kilo': (5, 30), 'sambanova': (10, 20), 'cloudflare': (5, 30), 'nvidia': (5, 25), 'ovh': (2, 30), 'zai': (5, 50), 'typhoon': (5, 40)}
         rpm, rpd = defaults.get(provider, (10, 50))
         prefix = 'ROUTER_' + provider.upper()
         return ('provider:' + provider,
@@ -775,7 +787,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method=='GET' and self.path=='/v1/capabilities':
                 self._json(200,router.capabilities)
             elif method=='GET' and self.path=='/v1/tools':
-                self._json(200,{'schema_version':1,'tools':TOOLS})
+                self._json(200,{'schema_version':1,'tools':available_tools()})
             elif method=='GET' and self.path=='/v1/models':
                 self._json(200,router.models(free_only,public_only=public_only))
             elif method=='POST' and self.path in ('/v1/chat/completions','/v1/tools/execute'):

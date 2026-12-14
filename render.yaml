@@ -75,3 +75,14 @@ services:
 
       - key: ROUTER_STARTUP_GATEWAY_ACCEPTANCE
         value: "false"
+
+      - key: ZAI_API_KEY
+        sync: false
+      - key: TYPHOON_API_KEY
+        sync: false
+      - key: ROUTER_ZAI_FREE_ACCOUNT_CONFIRMED
+        value: "false"
+      - key: ROUTER_TYPHOON_FREE_ACCOUNT_CONFIRMED
+        value: "false"
+      - key: ROUTER_OLLAMA_EXTRA_MODELS
+        value: "false"

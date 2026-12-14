@@ -1,0 +1,27 @@
+name: Free model catalog audit
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -o pipefail
+          python scripts/catalog_refresh.py --live | tee free-catalog-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: free-catalog-audit
+          path: free-catalog-audit.json
+          retention-days: 7

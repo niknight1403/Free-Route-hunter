@@ -1,0 +1,34 @@
+name: Real LiteLLM local runtime smoke
+on:
+  pull_request:
+    paths:
+      - 'compose*.yaml'
+      - 'config/litellm_config.yaml'
+      - 'config/compose.cpu-smoke.yaml'
+      - 'scripts/smoke_litellm.py'
+      - '.github/workflows/local-integration-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-inference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MASTER_ROUTER_KEY: "ci-router-fixture-key-not-for-production-2026"
+      LITELLM_MASTER_KEY: "sk-ci-local-fixture-not-for-production"
+      COMPOSE_FILE: "compose.yaml:compose.litellm.yaml:config/compose.cpu-smoke.yaml"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker compose config --quiet
+      - run: docker compose up -d --build
+      - name: Fetch and warm actual small local model
+        run: |
+          docker compose exec -T ollama ollama pull qwen2.5-coder:0.5b
+          docker compose exec -T ollama ollama run qwen2.5-coder:0.5b "Say hello." >/dev/null
+      - run: python scripts/smoke_litellm.py
+      - name: Cleanup containers and test volumes
+        if: always()
+        run: docker compose down -v --remove-orphans

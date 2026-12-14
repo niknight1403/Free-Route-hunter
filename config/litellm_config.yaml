@@ -22,6 +22,8 @@ router_settings:
 
 litellm_settings:
   turn_off_message_logging: true
+  disable_error_logs: true
+  disable_hf_tokenizer_download: true
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
