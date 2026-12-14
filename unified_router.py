@@ -670,6 +670,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(size))
         self.send_header('Cache-Control','no-store')
         if route:
+            self.send_header('X-Route-Hunter-Route-Id',route['id'])
             self.send_header('X-Route-Hunter-Provider',route['provider'])
             self.send_header('X-Route-Hunter-Cost-Tier',route['costTier'])
             self.send_header('X-Route-Hunter-Stage',str(route['stage']))
