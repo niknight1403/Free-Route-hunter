@@ -36,6 +36,24 @@ class QuotaStore:
             db.execute("INSERT INTO quota_attempts VALUES (?,?)", (scope, ts))
             return True
 
+    def snapshot(self, limits, now=None):
+        """Read local rolling ceilings without consuming any request allowance."""
+        ts = time.time() if now is None else float(now)
+        if not math.isfinite(ts):
+            raise ValueError("Invalid snapshot time")
+        result = {}
+        with connect(self.path, timeout=10, dsn=self.dsn) as db:
+            for scope, rpm, rpd in limits:
+                daily = math.floor(rpd * .85)
+                minute = db.execute("SELECT COUNT(*) FROM quota_attempts WHERE scope=? AND ts>?", (scope, ts-60)).fetchone()[0]
+                day = db.execute("SELECT COUNT(*) FROM quota_attempts WHERE scope=? AND ts>?", (scope, ts-86400)).fetchone()[0]
+                row = db.execute("SELECT until_ts FROM quota_cooldowns WHERE scope=?", (scope,)).fetchone()
+                wait = max(0, math.ceil(row[0]-ts)) if row else 0
+                result[scope] = {"rpmRemaining": max(0, rpm-minute), "rpdRemaining": max(0, daily-day),
+                                 "cooldownSeconds": wait, "localRpmLimit": rpm, "localRpdLimit": daily,
+                                 "eligible": minute < rpm and day < daily and wait == 0}
+        return result
+
     def cooldown(self, scope, seconds, now=None):
         ts = time.time() if now is None else float(now)
         if not math.isfinite(ts) or not math.isfinite(seconds) or seconds < 0:

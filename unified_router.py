@@ -300,6 +300,7 @@ class UnifiedRouter:
         self.routes = {}
         self.states = {}
         self.active = None
+        self.observed = {}
         self.catalog = ()
         self.catalog_at = float('-inf')
         self.catalog_db = str(db_path)
@@ -366,6 +367,27 @@ class UnifiedRouter:
     def _public(self, r, latency=None):
         return {'id': r['id'], 'provider': r['provider'], 'stage': r['stage'], 'costTier': r['cost_tier'],
                 'local': r['stage'] == 2, 'latencyMs': latency}
+
+    def route_status(self):
+        """Authenticated configuration/attempt evidence, not an upstream health probe."""
+        free = [r for r in self.routes.values() if r['stage'] < 3]
+        limits = {r['provider']: self._free_quota(r) for r in free if r['stage'] == 1}
+        quotas = self.quota_store.snapshot(limits.values())
+        with self.lock:
+            rows = []
+            for r in free:
+                quota = quotas.get('provider:' + r['provider'])
+                configured = self._configured(r)
+                observed = self.observed.get(r['id'])
+                rows.append({**self._public(r), 'configured': configured,
+                             'eligibleLocally': bool(configured and self._available(r) and
+                                                     (quota is None or quota['eligible'])),
+                             'lastObserved': dict(observed) if observed else None})
+            return {'schemaVersion': 1, 'liveProbePerformed': False,
+                    'observationsSinceProcessStart': True,
+                    'prepaidEnabled': self.prepaid,
+                    'providers': [{'provider': p, **quotas[limits[p][0]]} for p in sorted(limits)],
+                    'routes': rows}
 
     def health(self):
         with self.lock:
@@ -438,6 +460,8 @@ class UnifiedRouter:
         id_ = r['id']
         with self.lock:
             fails, cooldown, ema = self.states.get(id_,(0,0,0))
+            self.observed[id_] = {'success': bool(success), 'httpStatus': int(status),
+                                  'at': datetime.now(timezone.utc).isoformat()}
             if success:
                 self.states[id_] = (0, 0, ema*.7+latency*.3 if ema else latency)
                 self.active=self._public(r, round(latency))
@@ -550,6 +574,10 @@ class UnifiedRouter:
                     raise
                 if stage == 1 and status == 429:
                     self.quota_store.cooldown(scope, max(60, _retry_after(retry)))
+                elif stage == 1 and status in (401, 402):
+                    # An invalid credential or exhausted free/billing entitlement is shared
+                    # by this provider's models. Do not spend remaining quota on each model.
+                    self.quota_store.cooldown(scope, 900)
                 if status in (403,451) or (status==402 and stage==3):
                     # Do not retry a possibly billed/blocked request or evade an explicit upstream restriction.
                     self._record(r,False,(self.mono()-start)*1000,status,retry)
@@ -629,6 +657,8 @@ class Handler(BaseHTTPRequestHandler):
             free_only=self.headers.get('X-Route-Hunter-Free-Only')=='1'
             if method=='GET' and self.path=='/health':
                 self._json(200,router.health())
+            elif method=='GET' and self.path=='/v1/routes/status':
+                self._json(200,router.route_status())
             elif method=='GET' and self.path=='/v1/capabilities':
                 self._json(200,router.capabilities)
             elif method=='GET' and self.path=='/v1/tools':
