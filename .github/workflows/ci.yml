@@ -18,7 +18,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -r requirements-dev.txt
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends espeak-ng
+      - run: python -m pip install -r requirements-dev.txt -r requirements-mcp.txt
       - run: python -m pytest -q
       - run: python -m compileall -q route_hunter_runner.py unified_router.py plugins
       - run: python scripts/test_config_and_secrets.py

@@ -1,0 +1,22 @@
+# Explicit optional overlay; never required for the small free Render service.
+services:
+  router:
+    environment:
+      ROUTER_STRICT_FREE_ONLY: "true"
+      ROUTER_ENABLE_PREPAID: "false"
+  litellm:
+    image: docker.litellm.ai/berriai/litellm:1.113.4
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
+    environment:
+      FREE_ROUTE_HUNTER_API_BASE: "http://router:8787/v1"
+      MASTER_ROUTER_KEY: "${MASTER_ROUTER_KEY:?Set MASTER_ROUTER_KEY}"
+      LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY:?Set a separate LiteLLM master key}"
+      LITELLM_OFFLINE_MODE: "true"
+      LITELLM_MODE: "PRODUCTION"
+    volumes:
+      - ./config/litellm_config.yaml:/app/config.yaml:ro
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      router:
+        condition: service_healthy

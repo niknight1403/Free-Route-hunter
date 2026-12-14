@@ -57,7 +57,9 @@
                   "sambanova",
                   "cloudflare",
                   "nvidia",
-                  "ovh"
+                  "ovh",
+                  "zai",
+                  "typhoon"
                 ]
               },
               "provider_type": {
@@ -174,7 +176,9 @@
                         "sambanova",
                         "cloudflare",
                         "nvidia",
-                        "ovh"
+                        "ovh",
+                        "zai",
+                        "typhoon"
                       ]
                     }
                   }

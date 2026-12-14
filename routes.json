@@ -2,7 +2,7 @@
   "$schema": "https://free-route-hunter.local/schemas/routes-v1.json",
   "meta": {
     "name": "Free Route Hunter",
-    "version": "2.2.0",
+    "version": "2.3.0",
     "policy": "STRICT_FREE_ONLY",
     "currency": "EUR",
     "max_cost_per_request": 0,
@@ -26,7 +26,7 @@
     "last_manual_route_update": "2026-12-08",
     "last_manual_route_source": "https://openrouter.ai/recursive/flint-v1.1%3Afree",
     "last_manual_route_note": "Flint 1.1 replaces Flint 1.0; provider listing checked, authenticated inference not yet verified. Full API catalog timestamp remains unchanged.",
-    "independent_provider_review": "2026-12-14; documentation only; new routes require account-specific confirmation and credentials"
+    "independent_provider_review": "2026-12-14; Z.AI and Typhoon documentation reviewed; Cerebras trial-only quarantined; no new authenticated upstream evidence"
   },
   "unified_proxy": {
     "routes": [
@@ -175,6 +175,42 @@
         "key_env": "OVH_ANONYMOUS_UNUSED"
       },
       {
+        "id": "zai-glm47-flash-free",
+        "provider": "zai",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "glm-4.7-flash",
+        "key_env": "ZAI_API_KEY"
+      },
+      {
+        "id": "zai-glm45-flash-free",
+        "provider": "zai",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "glm-4.5-flash",
+        "key_env": "ZAI_API_KEY"
+      },
+      {
+        "id": "typhoon-30b-free",
+        "provider": "typhoon",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "typhoon-v2.5-30b-a3b-instruct",
+        "key_env": "TYPHOON_API_KEY"
+      },
+      {
+        "id": "typhoon-12b-free",
+        "provider": "typhoon",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "typhoon-v2.1-12b-instruct",
+        "key_env": "TYPHOON_API_KEY"
+      },
+      {
         "id": "ollama-coder",
         "provider": "ollama",
         "provider_type": "ollama_local",
@@ -189,6 +225,22 @@
         "stage": 2,
         "cost_tier": "free",
         "model": "${OLLAMA_SMALL_MODEL:-qwen2.5:1.5b}"
+      },
+      {
+        "id": "ollama-coder-tiny",
+        "provider": "ollama",
+        "provider_type": "ollama_local",
+        "stage": 2,
+        "cost_tier": "free",
+        "model": "qwen2.5-coder:0.5b"
+      },
+      {
+        "id": "ollama-coder-light",
+        "provider": "ollama",
+        "provider_type": "ollama_local",
+        "stage": 2,
+        "cost_tier": "free",
+        "model": "qwen2.5-coder:1.5b"
       },
       {
         "id": "openrouter-prepaid",

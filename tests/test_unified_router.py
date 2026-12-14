@@ -130,7 +130,7 @@ def test_loopback_http_auth_headers_and_openai_sse(tmp_path,monkeypatch):
                 synchronize(url, 'wrong-key', target)
             assert target.read_bytes() == before
             with urllib.request.urlopen(urllib.request.Request(url+'/v1/tools',headers=headers),timeout=3) as resp:
-                assert {row['id'] for row in json.load(resp)['tools']} == {'context_chunk','json_check'}
+                assert {'context_chunk','json_check'} <= {row['id'] for row in json.load(resp)['tools']}
             def execute(tool, arguments, auth=headers):
                 data=json.dumps({'tool':tool,'arguments':arguments}).encode()
                 with urllib.request.urlopen(urllib.request.Request(url+'/v1/tools/execute',data=data,headers=auth),timeout=3) as resp:

@@ -1,0 +1,24 @@
+# Optional user-owned GPU host overlay; no cloud instance is provisioned.
+services:
+  router:
+    environment:
+      OLLAMA_BASE_URL: "http://ollama:11434"
+      ROUTER_OLLAMA_EXTRA_MODELS: "true"
+      ROUTER_LOCAL_FIRST: "true"
+      ROUTER_STRICT_FREE_ONLY: "true"
+      ROUTER_ENABLE_PREPAID: "false"
+  ollama:
+    image: "${FRH_OLLAMA_IMAGE:-ollama/ollama:0.40.21}"
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+    volumes:
+      - ollama-models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+volumes:
+  ollama-models:

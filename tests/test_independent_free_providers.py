@@ -200,7 +200,7 @@ def test_route_status_real_http_auth_and_no_secret(tmp_path):
                 raw = response.read().decode()
                 data = json.loads(raw)
             assert not calls and 'fixture-' not in raw and 'route-status-test-key' not in raw
-            assert len(data['providers']) == 9
+            assert len(data['providers']) == 11
             assert all(row['lastObserved'] is None for row in data['routes'])
             assert all(row['costTier'] == 'free' for row in data['routes'])
             r.chat({**PAYLOAD, 'model': 'sambanova-oss-free'}, free_only=True)
@@ -388,3 +388,34 @@ def test_gateway_acceptance_uses_real_http_and_no_upstream_credentials(tmp_path,
         finally:
             server.shutdown()
             t.join(timeout=3)
+
+
+@pytest.mark.parametrize('route,provider,key', [
+    ('zai-glm47-flash-free','zai','ZAI_API_KEY'),
+    ('zai-glm45-flash-free','zai','ZAI_API_KEY'),
+    ('typhoon-30b-free','typhoon','TYPHOON_API_KEY'),
+    ('typhoon-12b-free','typhoon','TYPHOON_API_KEY')])
+def test_new_public_cloud_routes(tmp_path,route,provider,key):
+    calls=[]
+    def upstream(url,body,token,timeout):
+        calls.append((url,body,token))
+        return 200,REPLY,None
+    env={'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':'true',key:'fixture',
+         'ROUTER_'+provider.upper()+'_FREE_ACCOUNT_CONFIRMED':'true'}
+    r=make(tmp_path,env,upstream)
+    with pytest.raises(HTTPProblem) as denied:
+        r.chat({**PAYLOAD,'model':route})
+    assert denied.value.status==403 and not calls
+    assert r.chat({**PAYLOAD,'model':route},public_only=True)[1]['provider']==provider
+    assert calls[0][0]==BASES[provider]+'/chat/completions'
+    assert calls[0][2]=='fixture'
+    assert calls[0][1]['model']==r.routes[route]['model']
+
+def test_trial_quarantine_and_optional_local_models(tmp_path):
+    r=make(tmp_path,{'CEREBRAS_API_KEY':'fixture','ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':'true'},
+           lambda *_:pytest.fail('unexpected upstream'))
+    assert not r._configured(r.routes['cerebras-free'])
+    assert not r._configured(r.routes['ollama-coder-tiny'])
+    assert next(x for x in r.route_status()['routes'] if x['id']=='cerebras-free')['quarantined']
+    r2=make(tmp_path,{'ROUTER_OLLAMA_EXTRA_MODELS':'true'},lambda *_:(200,REPLY,None))
+    assert r2._configured(r2.routes['ollama-coder-tiny'])

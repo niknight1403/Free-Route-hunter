@@ -1,6 +1,7 @@
 """Stateless, bounded built-in tools. No dynamic loading, shell, files or network."""
 import json
 from plugins.chunker import split_text
+from plugins import tts_local
 
 TOOLS = [
     {"id": "context_chunk", "description": "Split text into bounded overlapping chunks.",
@@ -8,6 +9,12 @@ TOOLS = [
     {"id": "json_check", "description": "Validate strict JSON syntax without external schema resolution.",
      "cost": 0, "free_only": True, "input": {"text": "string"}},
 ]
+
+TTS_TOOL = {"id": "tts_wav", "description": "Synthesize bounded local speech as WAV/base64; no network.",
+            "cost": 0, "free_only": True, "input": {"text": "string 1..240", "language": "de/en/fr/es/it", "rate": "integer 160..220"}}
+
+def available_tools():
+    return TOOLS + ([TTS_TOOL] if tts_local.available() else [])
 
 
 def _reject_constant(_):
@@ -31,6 +38,10 @@ def execute_tool(body):
         if type(size) is not int or not 128 <= size <= 4096 or type(overlap) is not int or not 0 <= overlap <= size // 4:
             raise ValueError("invalid_chunk_bounds")
         result = {"chunks": split_text(text, size, overlap)}
+    elif name == "tts_wav":
+        if not set(args) <= {"text", "language", "rate"}:
+            raise ValueError("invalid_tool_arguments")
+        result = tts_local.synthesize(text, args.get("language", "de"), args.get("rate", 175))
     elif name == "json_check":
         if set(args) != {"text"}:
             raise ValueError("invalid_tool_arguments")
