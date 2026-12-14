@@ -1,4 +1,4 @@
-"""Stateless, bounded built-in tools. No dynamic loading, shell, files or network."""
+"""Bounded built-in tools; no arbitrary shell, filesystem access or network. TTS uses a private temporary WAV."""
 import json
 from plugins.chunker import split_text
 from plugins import tts_local
