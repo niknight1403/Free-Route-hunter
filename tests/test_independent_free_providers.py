@@ -84,3 +84,37 @@ def test_reject_unlisted_model_or_wrong_key(tmp_path):
         row[field] = value
         with pytest.raises(ValueError, match='not allowlisted'):
             make(tmp_path, ENV, lambda *_: pytest.fail('unexpected upstream'), cfg)
+
+
+def test_anonymous_kilo_never_sends_credentials(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    r = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true', 'KILO_API_KEY': ''}, upstream)
+    assert r.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True)[1]['provider'] == 'kilo'
+    assert calls[0][2] == ''
+    r2 = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true'}, upstream)
+    r2.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True)
+    assert calls[1][2] == ''
+    r3 = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true',
+                          'ROUTER_KILO_PUBLIC_PROMPTS_ONLY': 'false'}, upstream)
+    assert not r3._configured(r3.routes['kilo-free'])
+
+
+def test_cloudflare_reject_if_busy(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(body)
+        return 200, REPLY, None
+    r = make(tmp_path, ENV, upstream)
+    r.chat({**PAYLOAD, 'model': 'cloudflare-oss-free', 'options': {'rejectIfBusy': False}}, free_only=True)
+    assert calls[0]['options'] == {'rejectIfBusy': True}
+
+
+def test_acceptance_rejects_paid_or_tools_only_selection():
+    from scripts.verify_gateway import verify
+    for route_ids, inference in [(('nanogpt-prepaid',), True), (('kilo-free',), False)]:
+        with pytest.raises(ValueError, match='Invalid free route'):
+            verify('http://127.0.0.1:1', 'test-router-key-1234567890',
+                   require_inference=inference, route_ids=route_ids)

@@ -348,6 +348,8 @@ class UnifiedRouter:
                 return False
             if provider == 'cloudflare' and not re.fullmatch(r'[0-9a-fA-F]{32}', self.env.get('CLOUDFLARE_ACCOUNT_ID', '')):
                 return False
+        if provider == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true':
+            return bool(r['model'])
         return bool(r['model'] and (provider == 'ollama' or self.env.get(r['key_env'])))
 
     def authorized(self, value, peer):
@@ -521,8 +523,15 @@ class UnifiedRouter:
                 base = self.ollama if stage==2 else BASES[r['provider']]
                 if r['provider'] == 'cloudflare':
                     base += '/' + self.env['CLOUDFLARE_ACCOUNT_ID'] + '/ai/v1'
-                token = '' if stage==2 else self.env[r['key_env']]
+                anonymous_kilo = r['provider'] == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true'
+                token = '' if stage == 2 or anonymous_kilo else self.env[r['key_env']]
+                if r['provider'] == 'cloudflare':
+                    wire_options = {'rejectIfBusy': True}
+                else:
+                    wire_options = None
                 wire = {**payload,'model':r['model']}
+                if wire_options is not None:
+                    wire['options'] = wire_options
                 if r['provider']=='openrouter' and stage==1:
                     wire['provider']={'max_price': {'prompt':0, 'completion':0}}
                 start=self.mono()

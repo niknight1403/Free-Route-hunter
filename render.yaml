@@ -50,3 +50,6 @@ services:
         value: "false"
       - key: ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED
         value: "false"
+
+      - key: ROUTER_KILO_ANONYMOUS_FREE
+        value: "false"
