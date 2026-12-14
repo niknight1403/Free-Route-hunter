@@ -2,7 +2,7 @@
 import argparse
 import json
 
-from unified_router import BASES, http_json, valid_completion
+from unified_router import BASES, http_json, valid_completion, _retry_after
 
 MODELS = {'kilo': 'kilo-auto/free', 'ovh': 'gpt-oss-20b'}
 
@@ -23,14 +23,15 @@ def response_shape(reply):
             'hasError': bool(data.get('error'))}
 
 
-def probe(provider):
+def probe(provider, *, transport=None):
     model = MODELS[provider]
     payload = {'model': model, 'messages': [{'role': 'user', 'content': 'Reply with a short greeting.'}],
                'max_tokens': 256 if provider == 'kilo' else 64, 'stream': False}
-    status, reply, _ = http_json(BASES[provider] + '/chat/completions', payload, '', 30)
+    status, reply, retry = (transport or http_json)(BASES[provider] + '/chat/completions', payload, '', 30)
     verified = status == 200 and valid_completion(reply, payload)
     return {'provider': provider, 'model': model, 'httpStatus': status,
-            'inferenceVerified': verified, 'credentialsSent': False, 'responseShape': response_shape(reply)}
+            'inferenceVerified': verified, 'credentialsSent': False, 'responseShape': response_shape(reply),
+            'retryAfterSeconds': _retry_after(retry)}
 
 
 def main():

@@ -69,3 +69,6 @@ services:
         value: "false"
       - key: ROUTER_OVH_ANONYMOUS_TEST_ONLY
         value: "false"
+
+      - key: ROUTER_STARTUP_PUBLIC_PROBE
+        value: "false"

@@ -303,6 +303,7 @@ class UnifiedRouter:
         self.states = {}
         self.active = None
         self.observed = {}
+        self.startup_probes = {}
         self.catalog = ()
         self.catalog_at = float('-inf')
         self.catalog_db = str(db_path)
@@ -389,9 +390,43 @@ class UnifiedRouter:
                              'lastObserved': dict(observed) if observed else None})
             return {'schemaVersion': 1, 'liveProbePerformed': False,
                     'observationsSinceProcessStart': True,
+                    'startupPublicProbes': [dict(self.startup_probes[p]) for p in sorted(self.startup_probes)],
                     'prepaidEnabled': self.prepaid,
                     'providers': [{'provider': p, **quotas[limits[p][0]]} for p in sorted(limits)],
                     'routes': rows}
+
+    def run_startup_public_probes(self):
+        """Opt-in fixed public tests; never enable ordinary traffic or accept prompt input."""
+        if self.env.get('ROUTER_STARTUP_PUBLIC_PROBE') != 'true' or self.prepaid:
+            return []
+        from scripts.probe_anonymous import probe
+        results = []
+        for provider, route_id in (('kilo', 'kilo-free'), ('ovh', 'ovh-oss20-free')):
+            row = self.routes.get(route_id)
+            if row is None or row['provider'] != provider or row['stage'] != 1:
+                continue
+            result = {'provider': provider, 'inferenceVerified': False, 'credentialsSent': False}
+            try:
+                # One startup attempt per rolling day, persisted across restarts and replicas.
+                scope, rpm, rpd = self._free_quota(row)
+                if (not self.quota_store.reserve('startup-probe:' + provider, 1, 1, 0)
+                        or not self.quota_store.reserve(scope, rpm, rpd, .15)):
+                    result['state'] = 'quota_or_cooldown'
+                else:
+                    result = {**probe(provider, transport=self.transport), 'state': 'attempted'}
+                    status = result['httpStatus']
+                    if status == 429:
+                        self.quota_store.cooldown(scope, max(60, result['retryAfterSeconds']))
+                    elif status in (401, 402, 403, 451):
+                        self.quota_store.cooldown(scope, 900)
+            except (OSError, ValueError, sqlite3.Error, StateUnavailable, TimeoutError):
+                result['state'] = 'state_or_transport_unavailable'
+            result['at'] = datetime.now(timezone.utc).isoformat()
+            with self.lock:
+                self.startup_probes[provider] = result.copy()
+            print('FRH_PUBLIC_PROBE ' + json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
+            results.append(result)
+        return results
 
     def health(self):
         with self.lock:
@@ -712,4 +747,7 @@ def serve(config, db_path):
     router=UnifiedRouter(config,db_path)
     port=_limit(router.env,'ROUTER_PORT',8787,1,65535)
     with RouterHTTPServer((router.env.get('ROUTER_HOST','127.0.0.1'),port),router) as server:
+        if router.env.get('ROUTER_STARTUP_PUBLIC_PROBE') == 'true' and not router.prepaid:
+            threading.Thread(target=router.run_startup_public_probes, daemon=True,
+                             name='public-provider-startup-probe').start()
         server.serve_forever()
