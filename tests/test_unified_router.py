@@ -152,6 +152,8 @@ def test_loopback_http_auth_headers_and_openai_sse(tmp_path,monkeypatch):
                 assert resp.headers['X-Route-Hunter-Stage']=='2'
                 assert resp.headers['X-Route-Hunter-Cost-Tier']=='free'
                 assert resp.headers['X-Route-Hunter-Provider']=='ollama'
+                assert resp.headers['X-Route-Hunter-Route-Id'] in r.routes
+                assert r.routes[resp.headers['X-Route-Hunter-Route-Id']]['provider']=='ollama'
                 assert 'text/event-stream' in resp.headers['Content-Type']
                 assert b'data: [DONE]' in resp.read()
         finally:
@@ -353,6 +355,35 @@ def test_two_pass_gateway_acceptance_uses_real_http_without_inference(tmp_path, 
             assert all(p["tools_verified"] and not p["inference_verified"] for p in result["passes"])
             with pytest.raises(urllib.error.HTTPError):
                 verify(url, "wrong-test-key-1234567890", require_inference=False)
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+
+def test_named_route_acceptance_rejects_wrong_route_same_provider(tmp_path, monkeypatch):
+    from scripts.verify_gateway import verify
+    from unified_router import Handler
+    key = "test-router-key-1234567890"
+    env = {"MASTER_ROUTER_KEY": key, "OPENROUTER_API_KEY": "fixture",
+           "ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED": "true"}
+    def upstream(url, body, token, timeout):
+        return 200, REPLY, None
+    r = router(tmp_path, monkeypatch, env, upstream)
+    route_id = next(x["id"] for x in r.routes.values()
+                    if x["provider"] == "openrouter" and x["stage"] == 1)
+    original = Handler.send_header
+    def wrong_header(self, keyword, value):
+        if keyword == "X-Route-Hunter-Route-Id":
+            value = "different-route"
+        return original(self, keyword, value)
+    monkeypatch.setattr(Handler, "send_header", wrong_header)
+    with RouterHTTPServer(("127.0.0.1", 0), r) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with pytest.raises(ValueError, match="Named route did not return valid free inference"):
+                verify(url, key, route_ids=(route_id,))
         finally:
             server.shutdown()
             thread.join(timeout=3)
