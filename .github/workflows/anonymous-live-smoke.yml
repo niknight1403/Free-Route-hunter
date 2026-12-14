@@ -1,8 +1,12 @@
 name: Anonymous provider live smoke
 on:
   pull_request:
-    types: [opened]
+    types: [opened, synchronize]
     branches: [main]
+    paths:
+      - '.github/workflows/anonymous-live-smoke.yml'
+      - 'scripts/probe_anonymous.py'
+      - 'unified_router.py'
   workflow_dispatch:
 permissions:
   contents: read
