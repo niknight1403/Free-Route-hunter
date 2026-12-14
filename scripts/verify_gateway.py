@@ -84,10 +84,12 @@ def verify(base_url, key, *, require_inference=True, route_ids=()):
             choices = completion.get("choices", [])
             message = choices[0].get("message", {}) if choices else {}
             if (meta.get("X-Route-Hunter-Cost-Tier") != "free" or meta.get("X-Route-Hunter-Stage") not in ("1", "2")
+                    or not meta.get("X-Route-Hunter-Route-Id") or not meta.get("X-Route-Hunter-Provider")
                     or not isinstance(message.get("content"), str) or not message["content"].strip()):
                 raise ValueError("No verified free inference")
             row["inference_verified"] = True
             row["provider"] = meta.get("X-Route-Hunter-Provider")
+            row["route_id"] = meta.get("X-Route-Hunter-Route-Id")
             row["routes_verified"] = []
             available_ids = {m.get("id") for m in models.get("data", []) if isinstance(m, dict)}
             for route_id in route_ids:
@@ -99,6 +101,7 @@ def verify(base_url, key, *, require_inference=True, route_ids=()):
                 msg = choices[0].get("message", {}) if choices else {}
                 if (route_meta.get("X-Route-Hunter-Cost-Tier") != "free" or route_meta.get("X-Route-Hunter-Stage") != "1"
                         or route_meta.get("X-Route-Hunter-Provider") != expected[route_id]
+                        or route_meta.get("X-Route-Hunter-Route-Id") != route_id
                         or not isinstance(msg.get("content"), str) or not msg["content"].strip()):
                     raise ValueError("Named route did not return valid free inference")
                 row["routes_verified"].append(route_id)

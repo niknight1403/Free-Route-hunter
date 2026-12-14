@@ -478,6 +478,7 @@ class UnifiedRouter:
                         result['httpStatus'] = status
                         if (status != 200 or meta.get('X-Route-Hunter-Provider') != 'kilo'
                                 or meta.get('X-Route-Hunter-Cost-Tier') != 'free'
+                                or meta.get('X-Route-Hunter-Route-Id') != 'kilo-free'
                                 or meta.get('X-Route-Hunter-Stage') != '1'
                                 or not valid_completion(reply, payload)):
                             break
@@ -731,6 +732,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(size))
         self.send_header('Cache-Control','no-store')
         if route:
+            self.send_header('X-Route-Hunter-Route-Id',route['id'])
             self.send_header('X-Route-Hunter-Provider',route['provider'])
             self.send_header('X-Route-Hunter-Cost-Tier',route['costTier'])
             self.send_header('X-Route-Hunter-Stage',str(route['stage']))
