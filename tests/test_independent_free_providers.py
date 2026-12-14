@@ -419,3 +419,43 @@ def test_trial_quarantine_and_optional_local_models(tmp_path):
     assert next(x for x in r.route_status()['routes'] if x['id']=='cerebras-free')['quarantined']
     r2=make(tmp_path,{'ROUTER_OLLAMA_EXTRA_MODELS':'true'},lambda *_:(200,REPLY,None))
     assert r2._configured(r2.routes['ollama-coder-tiny'])
+
+
+@pytest.mark.parametrize('route,provider,model',[
+    ('groq-free','groq','openai/gpt-oss-20b'),
+    ('groq-oss120-free','groq','openai/gpt-oss-120b'),
+    ('groq-qwen38-free','groq','qwen/qwen3.8-27b'),
+    ('google-free','google','gemini-3.5-flash-lite'),
+    ('google-flash38-free','google','gemini-3.8-flash')])
+def test_current_models_and_google_public_policy(tmp_path,route,provider,model):
+    calls=[]
+    def upstream(url,body,token,timeout):
+        calls.append((url,body,token))
+        return 200,REPLY,None
+    env={'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':'true',provider.upper()+'_API_KEY':'fixture'}
+    r=make(tmp_path,env,upstream)
+    if provider=='google':
+        with pytest.raises(HTTPProblem) as denied:
+            r.chat({**PAYLOAD,'model':route})
+        assert denied.value.status==403 and not calls
+    assert r.chat({**PAYLOAD,'model':route},public_only=True)[1]['provider']==provider
+    assert calls[0][1]['model']==model
+
+def test_obsolete_groq_model_never_dispatches(tmp_path):
+    cfg=copy.deepcopy(CONFIG)
+    next(r for r in cfg['unified_proxy']['routes'] if r['id']=='groq-free')['model']='llama-3.1-8b-instant'
+    r=make(tmp_path,{'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':'true','GROQ_API_KEY':'fixture'},
+           lambda *_:pytest.fail('retired route dispatched'),cfg)
+    assert not r._configured(r.routes['groq-free'])
+
+def test_quota_balancing_spreads_provider_groups(tmp_path):
+    env={**ENV,'ROUTER_BALANCE_FREE_QUOTA':'true'}
+    r=make(tmp_path,env,lambda *_:(200,REPLY,None))
+    assert r.quota_store.reserve('provider:kilo',5,30)
+    cloud=[x for x in r._candidates('free',True,public_only=True) if x['stage']==1]
+    assert cloud[0]['provider']=='sambanova'
+    assert len({x['provider'] for x in cloud[:3]})==3
+    r.quota_store.cooldown('provider:sambanova',300)
+    assert not any(x['provider']=='sambanova' for x in r._candidates('free',True,public_only=True))
+    assert r._candidates('sambanova-oss-free',True)[0]['provider']=='sambanova'
+    assert not any(x['provider']=='kilo' for x in r._candidates('free',True))

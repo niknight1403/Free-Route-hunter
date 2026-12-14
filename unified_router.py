@@ -58,7 +58,11 @@ ENV = re.compile(r'^[A-Z][A-Z0-9_]{0,95}$')
 MAX_BODY = 262_144
 MAX_RESPONSE = 2_000_000
 ALIASES = ('auto', 'free', 'local')
-PUBLIC_ONLY_PROVIDERS = frozenset({'kilo', 'ovh', 'zai', 'typhoon'})
+PUBLIC_ONLY_PROVIDERS = frozenset({'kilo', 'ovh', 'zai', 'typhoon', 'google'})
+CURRENT_FREE_MODELS = {
+    'groq': ('GROQ_API_KEY', frozenset({'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b'})),
+    'google': ('GOOGLE_API_KEY', frozenset({'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'})),
+}
 QUARANTINED_PROVIDERS = frozenset({'cerebras'})
 
 
@@ -289,6 +293,7 @@ class UnifiedRouter:
         self.deadline = _limit(self.env, 'ROUTER_REQUEST_DEADLINE_S', 75, 4, 240)
         self.cloud_timeout = _limit(self.env, 'ROUTER_CLOUD_TIMEOUT_S', 12, 4, 45)
         self.local_first = self.env.get('ROUTER_LOCAL_FIRST') == 'true'
+        self.balance_free = self.env.get('ROUTER_BALANCE_FREE_QUOTA') == 'true'
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
         self.state_dsn = self.env.get('ROUTER_STATE_DATABASE_URL', '')
@@ -356,6 +361,10 @@ class UnifiedRouter:
         provider = r['provider']
         if provider in QUARANTINED_PROVIDERS:
             return False
+        if provider in CURRENT_FREE_MODELS:
+            key, models = CURRENT_FREE_MODELS[provider]
+            if r.get('key_env') != key or r['model'] not in models:
+                return False
         if r['id'] in ('ollama-coder-tiny', 'ollama-coder-light') and self.env.get('ROUTER_OLLAMA_EXTRA_MODELS') != 'true':
             return False
         if provider == 'ollama' and 'cloud' in r['model'].lower():
@@ -575,8 +584,29 @@ class UnifiedRouter:
                     (public_only or r['provider'] not in PUBLIC_ONLY_PROVIDERS) and
                     (alias != 'local' or r['stage']==2) and
                     (r['stage']!=3 or not (free_only or alias in ('free','local')))]
-            return sorted(rows, key=lambda r: (0 if self.local_first and r['stage'] == 2 else r['stage'], self.states.get(r['id'], (0,0,0))[0],
+            ordered = sorted(rows, key=lambda r: (0 if self.local_first and r['stage'] == 2 else r['stage'], self.states.get(r['id'], (0,0,0))[0],
                                                 self.states.get(r['id'], (0,0,0))[2] or 2_000))
+        if not self.balance_free or alias not in ('auto', 'free'):
+            return ordered
+        # Read-only snapshot for ranking; atomic reserve remains authoritative.
+        limits = {r['provider']: self._free_quota(r) for r in ordered if r['stage'] == 1}
+        quota = self.quota_store.snapshot(limits.values())
+        groups = {}
+        for r in ordered:
+            if r['stage'] == 1:
+                q = quota[limits[r['provider']][0]]
+                if q['eligible']:
+                    groups.setdefault(r['provider'], []).append(r)
+        # Keep independent providers ahead of additional models sharing a quota.
+        # Rank by the remaining fraction rather than absolute plan size.
+        providers = sorted(groups, key=lambda p: (
+            -quota[limits[p][0]]['rpdRemaining'] / max(1, quota[limits[p][0]]['localRpdLimit']),
+            -quota[limits[p][0]]['rpmRemaining'] / quota[limits[p][0]]['localRpmLimit']))
+        cloud = [groups[p][i] for i in range(max((len(v) for v in groups.values()), default=0))
+                 for p in providers if i < len(groups[p])]
+        local = [r for r in ordered if r['stage'] == 2]
+        paid = [r for r in ordered if r['stage'] == 3]
+        return (local + cloud if self.local_first else cloud + local) + paid
 
     def _record(self, r, success, latency, status=200, retry=None):
         id_ = r['id']
