@@ -26,7 +26,8 @@ def verify(base_url, key, *, require_inference=True, route_ids=()):
         raise ValueError("Invalid gateway configuration")
     origin = base.scheme + "://" + base.netloc
     opener = build_opener(NoRedirect())
-    headers = {"Authorization": "Bearer " + key, "X-Route-Hunter-Free-Only": "1", "Content-Type": "application/json"}
+    headers = {"Authorization": "Bearer " + key, "X-Route-Hunter-Free-Only": "1",
+               "X-Route-Hunter-Public-Only": "1", "Content-Type": "application/json"}
 
     def get(path, payload=None, authenticated=True):
         request = Request(origin + path, headers=headers if authenticated else {"Accept": "application/json"},
@@ -79,7 +80,7 @@ def verify(base_url, key, *, require_inference=True, route_ids=()):
             if not any(isinstance(m, dict) and m.get("id") == "free" for m in models.get("data", [])):
                 raise ValueError("Free model alias unavailable")
             completion, meta = get("/v1/chat/completions", {"model": "free", "stream": False,
-                "messages": [{"role": "user", "content": "Reply with a short greeting."}], "max_tokens": 32})
+                "messages": [{"role": "user", "content": "Reply with a short greeting."}], "max_tokens": 256})
             choices = completion.get("choices", [])
             message = choices[0].get("message", {}) if choices else {}
             if (meta.get("X-Route-Hunter-Cost-Tier") != "free" or meta.get("X-Route-Hunter-Stage") not in ("1", "2")
@@ -93,7 +94,7 @@ def verify(base_url, key, *, require_inference=True, route_ids=()):
                 if route_id not in available_ids:
                     raise ValueError("Selected route is not configured")
                 reply, route_meta = get("/v1/chat/completions", {"model": route_id, "stream": False,
-                    "messages": [{"role": "user", "content": "Reply with a short greeting."}], "max_tokens": 64})
+                    "messages": [{"role": "user", "content": "Reply with a short greeting."}], "max_tokens": 256 if expected[route_id] == "kilo" else 64})
                 choices = reply.get("choices", [])
                 msg = choices[0].get("message", {}) if choices else {}
                 if (route_meta.get("X-Route-Hunter-Cost-Tier") != "free" or route_meta.get("X-Route-Hunter-Stage") != "1"
