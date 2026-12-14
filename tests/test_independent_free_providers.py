@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from route_hunter_runner import _resolve_env_placeholders
-from unified_router import BASES, UnifiedRouter
+from unified_router import BASES, UnifiedRouter, HTTPProblem
 
 CONFIG = json.loads((Path(__file__).resolve().parents[1] / 'routes.json').read_text())
 PAYLOAD = {'model': 'free', 'messages': [{'role': 'user', 'content': 'public test'}]}
@@ -41,7 +41,7 @@ def test_pinned_routes(tmp_path, route, provider, key):
         calls.append((url, body, token))
         return 200, REPLY, None
     r = make(tmp_path, ENV, upstream)
-    _, evidence, _ = r.chat({**PAYLOAD, 'model': route, 'base_url': 'https://invalid.example'}, free_only=True)
+    _, evidence, _ = r.chat({**PAYLOAD, 'model': route, 'base_url': 'https://invalid.example'}, free_only=True, public_only=True)
     suffix = '/' + ENV['CLOUDFLARE_ACCOUNT_ID'] + '/ai/v1' if provider == 'cloudflare' else ''
     assert calls[0][0] == BASES[provider] + suffix + '/chat/completions'
     assert calls[0][2] == ENV[key]
@@ -70,10 +70,10 @@ def test_shared_cooldown_and_cross_provider_fallback(tmp_path):
             return 429, None, '120'
         return 200, REPLY, None
     r = make(tmp_path, ENV, upstream)
-    assert r.chat(PAYLOAD, free_only=True)[1]['provider'] == 'cloudflare'
+    assert r.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'cloudflare'
     assert len(calls) == 3
     r2 = make(tmp_path, ENV, upstream)
-    assert r2.chat(PAYLOAD, free_only=True)[1]['provider'] == 'cloudflare'
+    assert r2.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'cloudflare'
     assert len(calls) == 4
 
 
@@ -92,10 +92,10 @@ def test_anonymous_kilo_never_sends_credentials(tmp_path):
         calls.append((url, body, token))
         return 200, REPLY, None
     r = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true', 'KILO_API_KEY': ''}, upstream)
-    assert r.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True)[1]['provider'] == 'kilo'
+    assert r.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True, public_only=True)[1]['provider'] == 'kilo'
     assert calls[0][2] == ''
     r2 = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true'}, upstream)
-    r2.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True)
+    r2.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True, public_only=True)
     assert calls[1][2] == ''
     r3 = make(tmp_path, {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true',
                           'ROUTER_KILO_PUBLIC_PROMPTS_ONLY': 'false'}, upstream)
@@ -166,10 +166,10 @@ def test_provider_account_failure_skips_other_models(tmp_path, status):
         return 200, REPLY, None
     env = {**ENV, 'KILO_API_KEY': '', 'ROUTER_KILO_ANONYMOUS_FREE': 'false'}
     r = make(tmp_path, env, upstream)
-    assert r.chat(PAYLOAD, free_only=True)[1]['provider'] == 'cloudflare'
+    assert r.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'cloudflare'
     assert len(calls) == 2
     r2 = make(tmp_path, env, upstream)
-    assert r2.chat(PAYLOAD, free_only=True)[1]['provider'] == 'cloudflare'
+    assert r2.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'cloudflare'
     assert len(calls) == 3
     status_data = r2.route_status()
     samba = next(p for p in status_data['providers'] if p['provider'] == 'sambanova')
@@ -225,7 +225,7 @@ def test_ovh_is_keyless_explicit_only(tmp_path, route, model):
            'OVH_ANONYMOUS_UNUSED': 'fixture-must-not-send', 'OVH_API_KEY': 'fixture-must-not-send'}
     r = make(tmp_path, env, upstream)
     assert not any(row['provider'] == 'ovh' for row in r._candidates('free', True))
-    assert r.chat({**PAYLOAD, 'model': route}, free_only=True)[1]['provider'] == 'ovh'
+    assert r.chat({**PAYLOAD, 'model': route}, free_only=True, public_only=True)[1]['provider'] == 'ovh'
     assert calls[0][0] == 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions'
     assert calls[0][1]['model'] == model and calls[0][2] == ''
     for flag in ('ROUTER_OVH_FREE_ACCOUNT_CONFIRMED', 'ROUTER_OVH_ANONYMOUS_TEST_ONLY'):
@@ -294,3 +294,57 @@ def test_production_probe_honors_shared_cooldown(tmp_path):
     assert not results[0]['inferenceVerified'] and results[1]['inferenceVerified']
     assert not r.quota_store.reserve('provider:kilo', 5, 30)
     assert len(calls) == 2
+
+
+def test_public_routes_require_explicit_request_attestation(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    env = {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true',
+           'ROUTER_OVH_FREE_ACCOUNT_CONFIRMED': 'true', 'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true'}
+    r = make(tmp_path, env, upstream)
+    for route in ('kilo-free', 'ovh-oss20-free'):
+        with pytest.raises(HTTPProblem) as err:
+            r.chat({**PAYLOAD, 'model': route})
+        assert err.value.status == 403
+    assert not calls
+    assert not any(row['provider'] in ('kilo','ovh') for row in r._candidates('auto', False))
+    assert any(row['provider'] == 'kilo' for row in r._candidates('free', True, public_only=True))
+    assert not any(row['provider'] == 'ovh' for row in r._candidates('free', True, public_only=True))
+    assert 'kilo-free' not in {m['id'] for m in r.models()['data']}
+    assert 'kilo-free' in {m['id'] for m in r.models(public_only=True)['data']}
+    assert r.chat({**PAYLOAD, 'model':'kilo-free'}, public_only=True)[1]['provider'] == 'kilo'
+    assert len(calls) == 1 and calls[0][2] == ''
+
+
+def test_http_public_attestation_cannot_be_set_in_payload(tmp_path):
+    import threading
+    import urllib.request
+    import urllib.error
+    from unified_router import RouterHTTPServer
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append(url)
+        return 200, REPLY, None
+    env = {**ENV, 'MASTER_ROUTER_KEY': 'fixture-public-test-key',
+           'ROUTER_KILO_ANONYMOUS_FREE': 'true'}
+    r = make(tmp_path, env, upstream)
+    with RouterHTTPServer(('127.0.0.1', 0), r) as server:
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            url = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
+            headers = {'Authorization': 'Bearer fixture-public-test-key', 'Content-Type': 'application/json'}
+            body = json.dumps({**PAYLOAD, 'model':'kilo-free', 'public_only': True}).encode()
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers), timeout=3)
+            assert err.value.code == 403 and not calls
+            headers['X-Route-Hunter-Public-Only'] = '1'
+            with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers), timeout=3) as response:
+                assert response.headers['X-Route-Hunter-Provider'] == 'kilo'
+                assert response.headers['X-Route-Hunter-Cost-Tier'] == 'free'
+            assert len(calls) == 1
+        finally:
+            server.shutdown()
+            t.join(timeout=3)

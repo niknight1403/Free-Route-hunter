@@ -54,6 +54,7 @@ ENV = re.compile(r'^[A-Z][A-Z0-9_]{0,95}$')
 MAX_BODY = 262_144
 MAX_RESPONSE = 2_000_000
 ALIASES = ('auto', 'free', 'local')
+PUBLIC_ONLY_PROVIDERS = frozenset({'kilo', 'ovh'})
 
 
 class HTTPProblem(Exception):
@@ -387,6 +388,7 @@ class UnifiedRouter:
                 rows.append({**self._public(r), 'configured': configured,
                              'eligibleLocally': bool(configured and self._available(r) and
                                                      (quota is None or quota['eligible'])),
+                             'publicOnly': r['provider'] in PUBLIC_ONLY_PROVIDERS,
                              'lastObserved': dict(observed) if observed else None})
             return {'schemaVersion': 1, 'liveProbePerformed': False,
                     'observationsSinceProcessStart': True,
@@ -472,24 +474,31 @@ class UnifiedRouter:
                 conn.execute("INSERT INTO free_model_catalog VALUES ('openrouter', ?, ?) ON CONFLICT(provider) DO UPDATE SET fetched_at=excluded.fetched_at, models=excluded.models", (time.time(), json.dumps(self.catalog)))
             return self.catalog
 
-    def models(self, free_only=False):
+    def models(self, free_only=False, *, public_only=False):
+        free_only = free_only or public_only
         items = [(i, 'route-hunter') for i in ALIASES]
         items += [(r['id'], r['provider']) for r in self.routes.values()
-                  if self._configured(r) and (not free_only or r['stage'] != 3)]
+                  if self._configured(r) and (not free_only or r['stage'] != 3)
+                  and (public_only or r['provider'] not in PUBLIC_ONLY_PROVIDERS)]
         items += [(model, 'openrouter') for model in self._discovery()]
         return {'object':'list','data':[{'id':i,'object':'model','created':0,'owned_by':p} for i,p in items]}
 
-    def _candidates(self, alias, free_only):
+    def _candidates(self, alias, free_only, *, public_only=False):
+        free_only = free_only or public_only
         if alias in ALIASES:
             rows = [r for r in self.routes.values() if r['provider'] != 'ovh']
         elif alias in self.routes:
-            rows = [self.routes[alias]]
+            row = self.routes[alias]
+            if row['provider'] in PUBLIC_ONLY_PROVIDERS and not public_only:
+                raise HTTPProblem(403, 'public_data_attestation_required')
+            rows = [row]
         elif alias.endswith(':free') and alias in self._discovery():
             rows = [{'id':alias, 'model':alias, 'provider':'openrouter','key_env':'OPENROUTER_API_KEY','stage':1,'cost_tier':'free'}]
         else:
             raise HTTPProblem(404,'model_not_found')
         with self.lock:
             rows = [r for r in rows if self._configured(r) and
+                    (public_only or r['provider'] not in PUBLIC_ONLY_PROVIDERS) and
                     (alias != 'local' or r['stage']==2) and
                     (r['stage']!=3 or not (free_only or alias in ('free','local')))]
             return sorted(rows, key=lambda r: (0 if self.local_first and r['stage'] == 2 else r['stage'], self.states.get(r['id'], (0,0,0))[0],
@@ -563,13 +572,14 @@ class UnifiedRouter:
                 _limit(self.env, prefix+'_RPM', rpm, 1, rpm),
                 _limit(self.env, prefix+'_RPD', rpd, 1, rpd))
 
-    def chat(self, request, free_only=False):
+    def chat(self, request, free_only=False, *, public_only=False):
+        free_only = free_only or public_only
         alias, payload, stream = self._payload(request)
         if not self.slots.acquire(blocking=False):
             raise HTTPProblem(503,'router_busy')
         try:
             deadline=self.mono()+self.deadline
-            for r in self._candidates(alias,free_only):
+            for r in self._candidates(alias,free_only,public_only=public_only):
                 remaining=deadline-self.mono()
                 if remaining<=0:
                     break
@@ -693,7 +703,8 @@ class Handler(BaseHTTPRequestHandler):
             router=self.server.router
             if not router.authorized(self.headers.get('Authorization',''),self.client_address[0]):
                 raise HTTPProblem(401,'unauthorized')
-            free_only=self.headers.get('X-Route-Hunter-Free-Only')=='1'
+            public_only=self.headers.get_all('X-Route-Hunter-Public-Only') == ['1']
+            free_only=public_only or self.headers.get('X-Route-Hunter-Free-Only')=='1'
             if method=='GET' and self.path=='/health':
                 self._json(200,router.health())
             elif method=='GET' and self.path=='/v1/routes/status':
@@ -703,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method=='GET' and self.path=='/v1/tools':
                 self._json(200,{'schema_version':1,'tools':TOOLS})
             elif method=='GET' and self.path=='/v1/models':
-                self._json(200,router.models(free_only))
+                self._json(200,router.models(free_only,public_only=public_only))
             elif method=='POST' and self.path in ('/v1/chat/completions','/v1/tools/execute'):
                 n=self.headers.get('Content-Length','')
                 if self.headers.get('Transfer-Encoding') or not re.fullmatch(r'[0-9]{1,8}',n):
@@ -721,7 +732,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise HTTPProblem(400,'invalid_tool_request') from None
                     self._json(200,result)
                     return
-                payload,route,stream=router.chat(body,free_only)
+                payload,route,stream=router.chat(body,free_only,public_only=public_only)
                 opts=body.get('stream_options')
                 if stream:
                     self._sse(payload,route,isinstance(opts,dict) and opts.get('include_usage') is True)
