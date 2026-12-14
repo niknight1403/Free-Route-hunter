@@ -348,3 +348,43 @@ def test_http_public_attestation_cannot_be_set_in_payload(tmp_path):
         finally:
             server.shutdown()
             t.join(timeout=3)
+
+
+def test_anonymous_kilo_independent_opt_in_does_not_unlock_others(tmp_path):
+    env = {**ENV, 'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED': 'false',
+           'ROUTER_KILO_ANONYMOUS_FREE': 'true'}
+    r = make(tmp_path, env, lambda *_: pytest.fail('unexpected upstream'))
+    assert [row['provider'] for row in r.routes.values() if row['stage'] == 1 and r._configured(row)] == ['kilo']
+    for flag in ('ROUTER_KILO_FREE_ACCOUNT_CONFIRMED', 'ROUTER_KILO_PUBLIC_PROMPTS_ONLY',
+                 'ROUTER_KILO_ANONYMOUS_FREE'):
+        disabled = make(tmp_path, {**env, flag: 'false'}, lambda *_: pytest.fail('unexpected upstream'))
+        assert not disabled._configured(disabled.routes['kilo-free'])
+
+
+def test_gateway_acceptance_uses_real_http_and_no_upstream_credentials(tmp_path, capsys):
+    import threading
+    from unified_router import RouterHTTPServer
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    env = {**ENV, 'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED': 'false',
+           'ROUTER_KILO_ANONYMOUS_FREE': 'true', 'MASTER_ROUTER_KEY': 'fixture-gateway-key',
+           'ROUTER_STARTUP_GATEWAY_ACCEPTANCE': 'true'}
+    r = make(tmp_path, env, upstream)
+    with RouterHTTPServer(('127.0.0.1', 0), r) as server:
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            evidence = r.run_gateway_acceptance(server.server_port)
+            assert evidence['authRejected'] and evidence['privateRejected']
+            assert evidence['passes'] == 2 and evidence['inferenceVerified']
+            assert len(calls) == 2 and all(not c[2] for c in calls)
+            assert all(c[1]['messages'] == [{'role': 'user', 'content': 'Reply with a short greeting.'}] for c in calls)
+            assert r.route_status()['gatewayAcceptance']['passes'] == 2
+            assert 'fixture-gateway-key' not in capsys.readouterr().out
+            assert r.run_gateway_acceptance(server.server_port)['state'] == 'quota_or_cooldown'
+            assert len(calls) == 2
+        finally:
+            server.shutdown()
+            t.join(timeout=3)

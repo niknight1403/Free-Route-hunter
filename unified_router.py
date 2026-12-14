@@ -305,6 +305,7 @@ class UnifiedRouter:
         self.active = None
         self.observed = {}
         self.startup_probes = {}
+        self.gateway_acceptance = None
         self.catalog = ()
         self.catalog_at = float('-inf')
         self.catalog_db = str(db_path)
@@ -347,9 +348,12 @@ class UnifiedRouter:
     def _configured(self, r):
         if r['stage'] == 3 and not (self.prepaid and r['input_price'] and r['output_price']):
             return False
-        if r['stage'] == 1 and r['provider'] != 'openrouter' and not self.confirmed_cloud:
-            return False
         provider = r['provider']
+        # Only the pinned anonymous Kilo route has its own independent opt-in.
+        # Account-based providers still require global free-entitlement confirmation.
+        anonymous_kilo = (provider == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true')
+        if r['stage'] == 1 and provider != 'openrouter' and not (self.confirmed_cloud or anonymous_kilo):
+            return False
         if provider in ADDITIONAL_FREE:
             if self.env.get('ROUTER_' + provider.upper() + '_FREE_ACCOUNT_CONFIRMED') != 'true':
                 return False
@@ -393,6 +397,7 @@ class UnifiedRouter:
             return {'schemaVersion': 1, 'liveProbePerformed': False,
                     'observationsSinceProcessStart': True,
                     'startupPublicProbes': [dict(self.startup_probes[p]) for p in sorted(self.startup_probes)],
+                    'gatewayAcceptance': dict(self.gateway_acceptance) if self.gateway_acceptance else None,
                     'prepaidEnabled': self.prepaid,
                     'providers': [{'provider': p, **quotas[limits[p][0]]} for p in sorted(limits)],
                     'routes': rows}
@@ -429,6 +434,62 @@ class UnifiedRouter:
             print('FRH_PUBLIC_PROBE ' + json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
             results.append(result)
         return results
+
+    def run_gateway_acceptance(self, port):
+        """One opt-in, quota-bounded real HTTP acceptance on the local ingress."""
+        if self.env.get('ROUTER_STARTUP_GATEWAY_ACCEPTANCE') != 'true' or self.prepaid:
+            return None
+        result = {'provider': 'kilo', 'route': 'kilo-free', 'authRejected': False,
+                  'privateRejected': False, 'passes': 0, 'inferenceVerified': False}
+        try:
+            row = self.routes.get('kilo-free')
+            if not self.key or not row or not self._configured(row):
+                result['state'] = 'not_configured'
+            elif not self.quota_store.reserve('startup-gateway-acceptance:kilo', 1, 1, 0):
+                result['state'] = 'quota_or_cooldown'
+            else:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+                url = 'http://127.0.0.1:' + str(port) + '/v1/chat/completions'
+                payload = {'model': 'kilo-free', 'messages': [
+                    {'role': 'user', 'content': 'Reply with a short greeting.'}],
+                    'max_tokens': 256, 'stream': False}
+                def request(auth, public):
+                    headers = {'Content-Type': 'application/json'}
+                    if auth:
+                        headers['Authorization'] = 'Bearer ' + self.key
+                    if public:
+                        headers['X-Route-Hunter-Public-Only'] = '1'
+                    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                                 headers=headers, method='POST')
+                    try:
+                        with opener.open(req, timeout=60) as response:
+                            raw = response.read(MAX_RESPONSE + 1)
+                            reply = json.loads(raw) if len(raw) <= MAX_RESPONSE else None
+                            return response.status, reply, response.headers
+                    except urllib.error.HTTPError as error:
+                        with error:
+                            return error.code, None, {}
+                result['authRejected'] = request(False, True)[0] == 401
+                result['privateRejected'] = request(True, False)[0] == 403
+                result['state'] = 'attempted'
+                if result['authRejected'] and result['privateRejected']:
+                    for _ in range(2):
+                        status, reply, meta = request(True, True)
+                        result['httpStatus'] = status
+                        if (status != 200 or meta.get('X-Route-Hunter-Provider') != 'kilo'
+                                or meta.get('X-Route-Hunter-Cost-Tier') != 'free'
+                                or meta.get('X-Route-Hunter-Stage') != '1'
+                                or not valid_completion(reply, payload)):
+                            break
+                        result['passes'] += 1
+                    result['inferenceVerified'] = result['passes'] == 2
+        except (OSError, ValueError, sqlite3.Error, StateUnavailable, TimeoutError):
+            result['state'] = 'state_or_transport_unavailable'
+        result['at'] = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            self.gateway_acceptance = result.copy()
+        print('FRH_GATEWAY_ACCEPTANCE ' + json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
+        return result
 
     def health(self):
         with self.lock:
@@ -761,4 +822,7 @@ def serve(config, db_path):
         if router.env.get('ROUTER_STARTUP_PUBLIC_PROBE') == 'true' and not router.prepaid:
             threading.Thread(target=router.run_startup_public_probes, daemon=True,
                              name='public-provider-startup-probe').start()
+        if router.env.get('ROUTER_STARTUP_GATEWAY_ACCEPTANCE') == 'true' and not router.prepaid:
+            threading.Thread(target=router.run_gateway_acceptance, args=(server.server_port,), daemon=True,
+                             name='local-gateway-acceptance').start()
         server.serve_forever()
