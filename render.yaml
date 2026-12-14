@@ -86,3 +86,6 @@ services:
         value: "false"
       - key: ROUTER_OLLAMA_EXTRA_MODELS
         value: "false"
+
+      - key: ROUTER_BALANCE_FREE_QUOTA
+        value: "false"

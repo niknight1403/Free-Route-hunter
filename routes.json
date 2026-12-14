@@ -2,7 +2,7 @@
   "$schema": "https://free-route-hunter.local/schemas/routes-v1.json",
   "meta": {
     "name": "Free Route Hunter",
-    "version": "2.3.0",
+    "version": "2.3.1",
     "policy": "STRICT_FREE_ONLY",
     "currency": "EUR",
     "max_cost_per_request": 0,
@@ -26,7 +26,7 @@
     "last_manual_route_update": "2026-12-08",
     "last_manual_route_source": "https://openrouter.ai/recursive/flint-v1.1%3Afree",
     "last_manual_route_note": "Flint 1.1 replaces Flint 1.0; provider listing checked, authenticated inference not yet verified. Full API catalog timestamp remains unchanged.",
-    "independent_provider_review": "2026-12-14; Z.AI and Typhoon documentation reviewed; Cerebras trial-only quarantined; no new authenticated upstream evidence"
+    "independent_provider_review": "2026-12-15; Groq retired Llama defaults replaced, current Gemini free-tier documentation reviewed; account-specific live tests still required"
   },
   "unified_proxy": {
     "routes": [
@@ -36,7 +36,7 @@
         "provider_type": "free_tier",
         "stage": 1,
         "cost_tier": "free",
-        "model": "${GROQ_MODEL:-llama-3.1-8b-instant}",
+        "model": "${GROQ_MODEL:-openai/gpt-oss-20b}",
         "key_env": "GROQ_API_KEY"
       },
       {
@@ -54,7 +54,7 @@
         "provider_type": "free_tier",
         "stage": 1,
         "cost_tier": "free",
-        "model": "${GOOGLE_MODEL:-gemini-2.5-flash-lite}",
+        "model": "${GOOGLE_MODEL:-gemini-3.5-flash-lite}",
         "key_env": "GOOGLE_API_KEY"
       },
       {
@@ -209,6 +209,33 @@
         "cost_tier": "free",
         "model": "typhoon-v2.1-12b-instruct",
         "key_env": "TYPHOON_API_KEY"
+      },
+      {
+        "id": "groq-oss120-free",
+        "provider": "groq",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "openai/gpt-oss-120b",
+        "key_env": "GROQ_API_KEY"
+      },
+      {
+        "id": "groq-qwen38-free",
+        "provider": "groq",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "qwen/qwen3.8-27b",
+        "key_env": "GROQ_API_KEY"
+      },
+      {
+        "id": "google-flash38-free",
+        "provider": "google",
+        "provider_type": "free_tier",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "gemini-3.8-flash",
+        "key_env": "GOOGLE_API_KEY"
       },
       {
         "id": "ollama-coder",
