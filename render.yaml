@@ -100,3 +100,8 @@ services:
         value: "true"
       - key: ROUTER_RESOURCE_GUARD
         value: "true"
+
+      - key: ROUTER_DYNAMIC_FREE_FALLBACK
+        value: "true"
+      - key: ROUTER_DYNAMIC_FREE_LIMIT
+        value: "8"
