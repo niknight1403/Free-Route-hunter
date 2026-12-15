@@ -15,7 +15,7 @@ from scripts.sync_capabilities import NoRedirect, validate_manifest
 MAX_BYTES = 2_000_000
 
 
-def verify(base_url, key, *, require_inference=True, route_ids=(), require_tts=False):
+def verify(base_url, key, *, require_inference=True, route_ids=(), require_tts=False, require_dev_tools=False, require_smart_runtime=False):
     cfg = json.loads((Path(__file__).resolve().parents[1] / 'routes.json').read_text())
     expected = {r['id']: r['provider'] for r in cfg['unified_proxy']['routes'] if r['stage'] == 1 and r['cost_tier'] == 'free'}
     if (len(route_ids) > 10 or len(set(route_ids)) != len(route_ids) or
@@ -32,8 +32,8 @@ def verify(base_url, key, *, require_inference=True, route_ids=(), require_tts=F
     headers = {"Authorization": "Bearer " + key, "X-Route-Hunter-Free-Only": "1",
                "X-Route-Hunter-Public-Only": "1", "Content-Type": "application/json"}
 
-    def get(path, payload=None, authenticated=True):
-        request = Request(origin + path, headers=headers if authenticated else {"Accept": "application/json"},
+    def get(path, payload=None, authenticated=True, scope_headers=None):
+        request = Request(origin + path, headers=(scope_headers if scope_headers is not None else headers) if authenticated else {"Accept": "application/json"},
                           data=None if payload is None else json.dumps(payload, allow_nan=False).encode(),
                           method="GET" if payload is None else "POST")
         with opener.open(request, timeout=100 if path.endswith("/chat/completions") else 20) as response:
@@ -78,6 +78,43 @@ def verify(base_url, key, *, require_inference=True, route_ids=(), require_tts=F
             raise ValueError("Chunk tool acceptance failed")
         row = {"catalog_revision": manifest["revision"], "tools_verified": True,
                "inference_verified": False}
+        if require_dev_tools:
+            if not {"python_check", "sha256_text", "text_diff"} <= available:
+                raise ValueError("Development tools unavailable")
+            if tool("python_check", {"text":"def add(a,b):\n    return a+b"}) != {"valid":True}:
+                raise ValueError("Python syntax check failed")
+            if tool("python_check", {"text":"if:"}).get("valid") is not False:
+                raise ValueError("Invalid Python accepted")
+            if tool("sha256_text", {"text":"abc"}).get("sha256") != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad":
+                raise ValueError("SHA-256 mismatch")
+            diff=tool("text_diff", {"text":"before", "after":"after"})
+            if "-before" not in diff.get("diff","") or "+after" not in diff.get("diff","") or diff.get("truncated") is not False:
+                raise ValueError("Diff tool failed")
+            row["dev_tools_verified"] = True
+        if require_smart_runtime:
+            state, _ = get("/v1/routes/status")
+            resources = state.get("localResources")
+            if (state.get("smartTaskRoutingEnabled") is not True or state.get("resourceGuardEnabled") is not True
+                or state.get("quotaBalancingEnabled") is not True or not isinstance(resources,dict)
+                or type(resources.get("cpuCount")) is not int or resources["cpuCount"]<1):
+                raise ValueError("Required runtime flags or CPU evidence missing")
+            sample={"model":"free","messages":[{"role":"user","content":"Public acceptance test."}],"max_tokens":16}
+            try:
+                get("/v1/chat/completions",{**sample,"task_hint":"invalid-acceptance-hint"})
+            except HTTPError as e:
+                if e.code!=400 or json.loads(e.read(4096)).get("error",{}).get("code")!="invalid_task_hint":
+                    raise ValueError("Invalid task hint rejection failed") from None
+            else:
+                raise ValueError("Invalid task hint accepted")
+            private_headers={"Authorization":"Bearer "+key,"X-Route-Hunter-Local-Only":"1","Content-Type":"application/json"}
+            try:
+                get("/v1/chat/completions",{**sample,"model":"kilo-free"},scope_headers=private_headers)
+            except HTTPError as e:
+                if e.code!=403 or json.loads(e.read(4096)).get("error",{}).get("code")!="local_only_route_required":
+                    raise ValueError("Local-only isolation failed") from None
+            else:
+                raise ValueError("Local-only request accepted cloud route")
+            row["smart_runtime_verified"] = True
         if require_tts:
             if "tts_wav" not in available:
                 raise ValueError("TTS tool unavailable")
@@ -129,11 +166,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools-only", action="store_true", help="Explicitly omit inference; not full live acceptance")
     parser.add_argument("--require-tts", action="store_true", help="Require real non-silent local WAV in both passes")
+    parser.add_argument("--require-dev-tools", action="store_true")
+    parser.add_argument("--require-smart-runtime", action="store_true")
     parser.add_argument("--route", action="append", default=[], help="Additionally require a configured free cloud route; repeat for multiple routes")
     args = parser.parse_args()
     try:
         result = verify(os.getenv("FREE_ROUTE_HUNTER_BASE_URL", ""), os.getenv("FREE_ROUTE_HUNTER_API_KEY", ""),
-                        require_inference=not args.tools_only, route_ids=args.route, require_tts=args.require_tts)
+                        require_inference=not args.tools_only, route_ids=args.route, require_tts=args.require_tts,
+                        require_dev_tools=args.require_dev_tools, require_smart_runtime=args.require_smart_runtime)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, wave.Error, EOFError):
         parser.exit(1, "Gateway acceptance failed; no success claim.\n")
     print(json.dumps(result, indent=2))
