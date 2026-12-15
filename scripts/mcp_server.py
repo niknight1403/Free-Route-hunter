@@ -18,5 +18,23 @@ def tts_wav(text: str, language: str = 'de', rate: int = 175) -> dict:
     return execute_tool({'tool':'tts_wav', 'arguments':{
         'text':text, 'language':language, 'rate':rate}})
 
+@server.tool()
+def python_check(text: str) -> dict:
+    return execute_tool({'tool':'python_check','arguments':{'text':text}})
+
+@server.tool()
+def sha256_text(text: str) -> dict:
+    return execute_tool({'tool':'sha256_text','arguments':{'text':text}})
+
+@server.tool()
+def text_diff(text: str, after: str) -> dict:
+    return execute_tool({'tool':'text_diff','arguments':{'text':text,'after':after}})
+
+from plugins import tts_neural
+if tts_neural.available():
+    @server.tool()
+    def tts_neural_wav(text: str, language: str='de') -> dict:
+        return execute_tool({'tool':'tts_neural_wav','arguments':{'text':text,'language':language}})
+
 if __name__ == '__main__':
     server.run(transport='stdio')

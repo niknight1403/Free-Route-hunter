@@ -1,7 +1,7 @@
 """Bounded built-in tools; no arbitrary shell, filesystem access or network. TTS uses a private temporary WAV."""
 import json
 from plugins.chunker import split_text
-from plugins import tts_local
+from plugins import tts_local, tts_neural, dev_tools
 
 TOOLS = [
     {"id": "context_chunk", "description": "Split text into bounded overlapping chunks.",
@@ -13,8 +13,14 @@ TOOLS = [
 TTS_TOOL = {"id": "tts_wav", "description": "Synthesize bounded local speech as WAV/base64; no network.",
             "cost": 0, "free_only": True, "input": {"text": "string 1..240", "language": "de/en/fr/es/it", "rate": "integer 160..220"}}
 
+DEV_TOOLS = [
+    {"id":"python_check","description":"Parse Python syntax; never execute code.","cost":0,"free_only":True,"input":{"text":"string"}},
+    {"id":"sha256_text","description":"Compute SHA-256 for text.","cost":0,"free_only":True,"input":{"text":"string"}},
+    {"id":"text_diff","description":"Bounded unified text diff.","cost":0,"free_only":True,"input":{"text":"string","after":"string"}},
+]
+NEURAL_TOOL={"id":"tts_neural_wav","description":"Offline Piper speech using installed German or English voice.","cost":0,"free_only":True,"input":{"text":"string 1..240","language":"de/en"}}
 def available_tools():
-    return TOOLS + ([TTS_TOOL] if tts_local.available() else [])
+    return TOOLS + DEV_TOOLS + ([TTS_TOOL] if tts_local.available() else []) + ([NEURAL_TOOL] if tts_neural.available() else [])
 
 
 def _reject_constant(_):
@@ -42,6 +48,12 @@ def execute_tool(body):
         if not set(args) <= {"text", "language", "rate"}:
             raise ValueError("invalid_tool_arguments")
         result = tts_local.synthesize(text, args.get("language", "de"), args.get("rate", 175))
+    elif name in ("python_check","sha256_text","text_diff"):
+        result=dev_tools.run(name,args)
+    elif name == "tts_neural_wav":
+        if not set(args)<={"text","language"}:
+            raise ValueError("invalid_tool_arguments")
+        result=tts_neural.synthesize(text,args.get("language","de"))
     elif name == "json_check":
         if set(args) != {"text"}:
             raise ValueError("invalid_tool_arguments")

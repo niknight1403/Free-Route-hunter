@@ -1,0 +1,37 @@
+name: Real offline neural TTS smoke
+on:
+  pull_request:
+    paths:
+      - 'plugins/tts_neural.py'
+      - 'plugins/tool_gateway.py'
+      - 'scripts/install_piper_voices.py'
+      - 'requirements-neural-tts.txt'
+      - '.github/workflows/neural-tts-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  voices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FRH_PIPER_VOICE_DIR: /tmp/frh-voices
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: pip install -r requirements-neural-tts.txt
+      - run: python -m scripts.install_piper_voices --dir "$FRH_PIPER_VOICE_DIR"
+      - name: Real German and English speech
+        run: |
+          python - <<'PY'
+          import base64, io, wave
+          from plugins.tool_gateway import execute_tool,available_tools
+          assert 'tts_neural_wav' in {x['id'] for x in available_tools()}
+          for lang, sentence in [('de','Guten Tag, Free Route Hunter.'),('en','Hello, Free Route Hunter.')]:
+              result=execute_tool({'tool':'tts_neural_wav','arguments':{'text':sentence,'language':lang}})['result']
+              assert result['engine']=='piper'
+              with wave.open(io.BytesIO(base64.b64decode(result['audio_base64'])),'rb') as wav:
+                  assert wav.getnframes()>0 and any(wav.readframes(wav.getnframes()))
+              print('NEURAL_TTS_VERIFIED',lang,result['voice'])
+          PY

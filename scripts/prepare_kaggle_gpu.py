@@ -31,7 +31,9 @@ with torch.inference_mode():
             raise RuntimeError("Empty model completion")
         results.append({"output":answer})
 Path("/kaggle/working/frh-results.json").write_text(json.dumps({
-    "device":torch.cuda.get_device_name(0), "model":model_id, "results":results
+    "device":torch.cuda.get_device_name(0), "model":model_id, "revision":revision,
+    "cuda":torch.version.cuda, "model_device":str(next(model.parameters()).device),
+    "peak_gpu_bytes":torch.cuda.max_memory_allocated(), "passes":len(results), "results":results
 }, ensure_ascii=False))
 '''
 
@@ -67,7 +69,7 @@ def main():
         parser.error('Confirm available free Kaggle quota and no paid upgrade before submission')
     path=prepare(args.owner,args.slug,args.output,json.loads(args.prompts.read_text()))
     if args.submit:
-        subprocess.run(['kaggle','kernels','push','-p',str(path),'--timeout','1200'],
+        subprocess.run(['kaggle','kernels','push','-p',str(path),'--timeout','1200','--accelerator','NvidiaTeslaT4'],
                        check=True,timeout=120)
     print(json.dumps({'bundle':str(path),'submitted':args.submit,'gpu_verified':False,
                       'note':'Check Kaggle job status/output; preparation is not GPU execution'}))
