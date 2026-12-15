@@ -413,3 +413,70 @@ def test_villa_scoped_tools(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             t.join()
+def _catalog_entry(model, completion='0'):
+    return {'id':model,'pricing':{'prompt':'0','completion':completion},
+            'architecture':{'output_modalities':['text']}}
+
+def test_public_dynamic_fallback_shares_quota_and_preserves_privacy(tmp_path,monkeypatch):
+    calls=[]
+    def upstream(url,body,key,timeout):
+        calls.append((url,body,key))
+        if '/models?' in url:
+            assert body is None and key==''
+            return 200,{'data':[_catalog_entry('vendor/coder:free'),
+                                _catalog_entry('vendor/paid:free','0.001')]},None
+        if url.startswith(BASES['openrouter']):
+            assert body['provider']['max_price']=={'prompt':0,'completion':0}
+            if body['model']=='openrouter/free':
+                return 503,None,None
+            assert body['model']=='vendor/coder:free'
+            return 200,REPLY,None
+        return 503,None,None
+    env={'OPENROUTER_API_KEY':'fixture','ROUTER_DYNAMIC_FREE_FALLBACK':'true',
+         'ROUTER_BALANCE_FREE_QUOTA':'true','ROUTER_SMART_TASKS':'true'}
+    r=router(tmp_path,monkeypatch,env,upstream)
+    assert 'vendor/coder:free' not in {x['id'] for x in r._candidates('free',True)}
+    assert not calls
+    assert all(x['stage']==2 for x in r._candidates('auto',True,local_only=True))
+    assert not calls
+    _,evidence,_=r.chat({**PAYLOAD,'model':'free','task_hint':'general'},public_only=True)
+    assert evidence['id']=='vendor/coder:free'
+    assert evidence['costTier']=='free'
+    assert [b['model'] for _,b,_ in calls if b is not None]==['openrouter/free','vendor/coder:free']
+    limit=r._free_quota(r._dynamic_row('vendor/coder:free'))
+    quota=r.quota_store.snapshot([limit])[limit[0]]
+    assert quota['rpdRemaining']==quota['localRpdLimit']-2
+
+def test_dynamic_fallback_never_bypasses_provider_rate_limit(tmp_path,monkeypatch):
+    calls=[]
+    def upstream(url,body,key,timeout):
+        calls.append(url)
+        if '/models?' in url:
+            return 200,{'data':[_catalog_entry('vendor/coder:free')]},None
+        if url.startswith(BASES['openrouter']):
+            return 429,None,'120'
+        return 503,None,None
+    r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'fixture',
+        'ROUTER_DYNAMIC_FREE_FALLBACK':'true','ROUTER_BALANCE_FREE_QUOTA':'true'},upstream)
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat(PAYLOAD,public_only=True)
+    assert sum(u.startswith(BASES['openrouter']) and '/chat/completions' in u for u in calls)==1
+    assert not r._dynamic_candidates('general')
+    assert sum('/models?' in u for u in calls)==1
+
+def test_dynamic_catalog_duplicate_prices_fail_closed(tmp_path,monkeypatch):
+    def upstream(url,body,key,timeout):
+        assert '/models?' in url
+        return 200,{'data':[_catalog_entry('vendor/coder:free'),
+                            _catalog_entry('vendor/coder:free','1')]},None
+    r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'fixture',
+         'ROUTER_DYNAMIC_FREE_FALLBACK':'true'},upstream)
+    assert r._dynamic_candidates('coding')==[]
+    assert r._discovery()==()
+
+def test_dynamic_fallback_limit_and_task_rank(tmp_path,monkeypatch):
+    rows=[_catalog_entry('vendor/a:free'),_catalog_entry('vendor/z-coder:free'),
+          _catalog_entry('vendor/b:free')]
+    r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'fixture','ROUTER_DYNAMIC_FREE_FALLBACK':'true',
+        'ROUTER_DYNAMIC_FREE_LIMIT':'1','ROUTER_SMART_TASKS':'true'},lambda *_:(200,{'data':rows},None))
+    assert [x['id'] for x in r._dynamic_candidates('coding')]==['vendor/z-coder:free']
