@@ -545,20 +545,23 @@ class UnifiedRouter:
         if self.env.get('ROUTER_STARTUP_TOOL_ACCEPTANCE') != 'true' or self.prepaid:
             return None
         result = {'passes': 0, 'toolsVerified': False, 'ttsVerified': False,
-                  'inferenceVerified': False}
+                  'inferenceVerified': False, 'devToolsVerified': False, 'smartRuntimeVerified': False}
         try:
             if not self.key or self.keyless:
                 result['state'] = 'not_configured'
-            elif not self.quota_store.reserve('startup-tool-acceptance', 1, 1, 0):
+            elif not self.quota_store.reserve('startup-tool-acceptance:v2', 1, 1, 0):
                 result['state'] = 'quota_or_cooldown'
             else:
                 from scripts.verify_gateway import verify
                 evidence = verify('http://127.0.0.1:' + str(port), self.key,
-                                  require_inference=False, require_tts=True)
+                                  require_inference=False, require_tts=True, require_dev_tools=True,
+                                  require_smart_runtime=self.smart_tasks and self.resource_guard_enabled and self.balance_free)
                 passes = evidence['passes']
                 result.update(state='attempted', passes=len(passes),
                               toolsVerified=len(passes)==2 and all(p['tools_verified'] for p in passes),
-                              ttsVerified=len(passes)==2 and all(p['tts_verified'] for p in passes))
+                              ttsVerified=len(passes)==2 and all(p['tts_verified'] for p in passes),
+                              devToolsVerified=len(passes)==2 and all(p['dev_tools_verified'] for p in passes),
+                              smartRuntimeVerified=len(passes)==2 and all(p.get('smart_runtime_verified',False) for p in passes))
         except Exception:
             # This diagnostic must never expose an exception containing a secret,
             # request content, or generated audio; no automatic retry.

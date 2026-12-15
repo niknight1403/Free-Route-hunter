@@ -96,7 +96,8 @@ def test_two_pass_production_tools_acceptance(tmp_path, capsys):
     from unified_router import UnifiedRouter, RouterHTTPServer
     config = _resolve_env_placeholders(json.loads(Path('routes.json').read_text()))
     env = {'MASTER_ROUTER_KEY':'fixture-tools-key-not-for-production',
-           'ROUTER_STARTUP_TOOL_ACCEPTANCE':'true', 'ROUTER_BALANCE_FREE_QUOTA':'true'}
+           'ROUTER_STARTUP_TOOL_ACCEPTANCE':'true', 'ROUTER_BALANCE_FREE_QUOTA':'true',
+           'ROUTER_SMART_TASKS':'true','ROUTER_RESOURCE_GUARD':'true'}
     router = UnifiedRouter(config, tmp_path/'ledger.db', env=env,
                            transport=lambda *_:pytest.fail('tool acceptance must not call any upstream'))
     with RouterHTTPServer(('127.0.0.1',0),router) as server:
@@ -105,6 +106,7 @@ def test_two_pass_production_tools_acceptance(tmp_path, capsys):
         try:
             result = router.run_tool_acceptance(server.server_port)
             assert result['passes']==2 and result['toolsVerified'] and result['ttsVerified']
+            assert result['devToolsVerified'] and result['smartRuntimeVerified']
             assert not result['inferenceVerified']
             status=router.route_status()
             assert status['toolAcceptance']==result and status['quotaBalancingEnabled']
