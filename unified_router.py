@@ -332,6 +332,9 @@ class UnifiedRouter:
         self.gateway_acceptance = None
         self.tool_acceptance = None
         self.catalog = ()
+        self.catalog_lock = threading.Lock()
+        self.dynamic_free = self.env.get('ROUTER_DYNAMIC_FREE_FALLBACK') == 'true'
+        self.dynamic_limit = _limit(self.env, 'ROUTER_DYNAMIC_FREE_LIMIT', 8, 1, 16)
         self.catalog_at = float('-inf')
         self.catalog_db = str(db_path)
         with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
@@ -441,6 +444,8 @@ class UnifiedRouter:
                     'gatewayAcceptance': dict(self.gateway_acceptance) if self.gateway_acceptance else None,
                     'toolAcceptance': dict(self.tool_acceptance) if self.tool_acceptance else None,
                     'quotaBalancingEnabled': self.balance_free,
+                    'dynamicPublicFallbackEnabled': self.dynamic_free,
+                    'dynamicPublicFallbackLimit': self.dynamic_limit,
                     'localInventoryState': inventory[0],
                     'smartTaskRoutingEnabled': self.smart_tasks,
                     'resourceGuardEnabled': self.resource_guard_enabled,
@@ -652,8 +657,9 @@ class UnifiedRouter:
     def _discovery(self):
         if not self.env.get('OPENROUTER_API_KEY'):
             return ()
-        # Serialize refreshes in this process; never authorize expired catalog entries.
-        with self.lock:
+        # Serialize discovery separately from inference and route status.
+        # Never authorize expired catalog entries.
+        with self.catalog_lock:
             now = time.time()
             with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
                 row = conn.execute("SELECT fetched_at, models FROM free_model_catalog WHERE provider='openrouter'").fetchone()
@@ -671,7 +677,15 @@ class UnifiedRouter:
             if status != 200 or not isinstance(response, dict) or not isinstance(response.get('data'), list):
                 return ()
             ids = []
-            for m in response['data'][:2000]:
+            seen = set()
+            if len(response['data']) > 2000:
+                return ()
+            for m in response['data']:
+                if not isinstance(m,dict) or not isinstance(m.get('id'),str):
+                    return ()
+                if m['id'] in seen:
+                    return ()  # contradictory duplicate prices must fail closed
+                seen.add(m['id'])
                 if not eligible(m):
                     continue
                 model = m['id']
@@ -681,6 +695,27 @@ class UnifiedRouter:
             with connect(self.catalog_db, timeout=5, dsn=self.state_dsn) as conn:
                 conn.execute("INSERT INTO free_model_catalog VALUES ('openrouter', ?, ?) ON CONFLICT(provider) DO UPDATE SET fetched_at=excluded.fetched_at, models=excluded.models", (time.time(), json.dumps(self.catalog)))
             return self.catalog
+
+    @staticmethod
+    def _dynamic_row(model):
+        return {'id':model, 'model':model, 'provider':'openrouter',
+                'key_env':'OPENROUTER_API_KEY', 'stage':1, 'cost_tier':'free'}
+
+    def _dynamic_candidates(self, task):
+        if not self.dynamic_free or not self.env.get('OPENROUTER_API_KEY'):
+            return []
+        limit = self._free_quota(self._dynamic_row('openrouter/free'))
+        if not self.quota_store.snapshot([limit])[limit[0]]['eligible']:
+            return []
+        known = {r['model'] for r in self.routes.values() if r['provider']=='openrouter' and r['stage']==1}
+        rows = [self._dynamic_row(m) for m in self._discovery()
+                if m not in self.routes and m not in known]
+        with self.lock:
+            rows = [r for r in rows if self._available(r)]
+            rows.sort(key=lambda r: (self.states.get(r['id'], (0,0,0))[0],
+                                     rank(r,task) if self.smart_tasks else 0,
+                                     self.states.get(r['id'], (0,0,0))[2] or 2_000, r['id']))
+        return rows[:self.dynamic_limit]
 
     def models(self, free_only=False, *, public_only=False, local_only=False):
         if local_only and public_only:
@@ -708,13 +743,16 @@ class UnifiedRouter:
         free_only = free_only or public_only or local_only
         if alias in ALIASES:
             rows = [r for r in self.routes.values() if r['provider'] != 'ovh']
+            # Automatic dynamic dispatch is intentionally restricted to explicitly public requests.
+            if alias in ('auto','free') and public_only:
+                rows += self._dynamic_candidates(task)
         elif alias in self.routes:
             row = self.routes[alias]
             if row['provider'] in PUBLIC_ONLY_PROVIDERS and not public_only:
                 raise HTTPProblem(403, 'public_data_attestation_required')
             rows = [row]
         elif alias.endswith(':free') and alias in self._discovery():
-            rows = [{'id':alias, 'model':alias, 'provider':'openrouter','key_env':'OPENROUTER_API_KEY','stage':1,'cost_tier':'free'}]
+            rows = [self._dynamic_row(alias)]
         else:
             raise HTTPProblem(404,'model_not_found')
         with self.lock:
