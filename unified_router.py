@@ -294,6 +294,11 @@ class UnifiedRouter:
         self.cloud_timeout = _limit(self.env, 'ROUTER_CLOUD_TIMEOUT_S', 12, 4, 45)
         self.local_first = self.env.get('ROUTER_LOCAL_FIRST') == 'true'
         self.balance_free = self.env.get('ROUTER_BALANCE_FREE_QUOTA') == 'true'
+        self.require_local_inventory = self.env.get('ROUTER_OLLAMA_REQUIRE_INSTALLED') == 'true'
+        self.inventory_lock = threading.Lock()
+        self.inventory_at = float('-inf')
+        self.inventory_state = 'unknown'
+        self.inventory_models = frozenset()
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
         self.state_dsn = self.env.get('ROUTER_STATE_DATABASE_URL', '')
@@ -406,6 +411,7 @@ class UnifiedRouter:
         free = [r for r in self.routes.values() if r['stage'] < 3]
         limits = {r['provider']: self._free_quota(r) for r in free if r['stage'] == 1}
         quotas = self.quota_store.snapshot(limits.values())
+        inventory = self._local_inventory()
         with self.lock:
             rows = []
             for r in free:
@@ -413,7 +419,9 @@ class UnifiedRouter:
                 configured = self._configured(r)
                 observed = self.observed.get(r['id'])
                 rows.append({**self._public(r), 'configured': configured,
-                             'eligibleLocally': bool(configured and self._available(r) and
+                             'installedLocally': (self._local_model_id(r['model']) in inventory[1]
+                                                  if r['stage'] == 2 and inventory[0] == 'ok' else None),
+                             'eligibleLocally': bool(configured and self._inventory_allows(r, inventory) and self._available(r) and
                                                      (quota is None or quota['eligible'])),
                              'publicOnly': r['provider'] in PUBLIC_ONLY_PROVIDERS,
                              'quarantined': r['provider'] in QUARANTINED_PROVIDERS,
@@ -424,6 +432,7 @@ class UnifiedRouter:
                     'gatewayAcceptance': dict(self.gateway_acceptance) if self.gateway_acceptance else None,
                     'toolAcceptance': dict(self.tool_acceptance) if self.tool_acceptance else None,
                     'quotaBalancingEnabled': self.balance_free,
+                    'localInventoryState': inventory[0],
                     'prepaidEnabled': self.prepaid,
                     'providers': [{'provider': p, **quotas[limits[p][0]]} for p in sorted(limits)],
                     'routes': rows}
@@ -548,12 +557,57 @@ class UnifiedRouter:
         return result
 
     def health(self):
+        inventory = self._local_inventory()
         with self.lock:
             stages = []
             for stage, name in ((1,'cloud_free'),(2,'ollama_local'),(3,'prepaid')):
-                count = sum(self._configured(r) and self._available(r) for r in self.routes.values() if r['stage'] == stage)
+                count = sum(self._configured(r) and self._inventory_allows(r, inventory) and self._available(r) for r in self.routes.values() if r['stage'] == stage)
                 stages.append({'stage': stage, 'name': name, 'ready': bool(count), 'readyCount': count})
             return {'ok': True, 'activeRoute': self.active, 'stages': stages, 'prepaidEnabled': self.prepaid}
+
+    @staticmethod
+    def _local_model_id(model):
+        if not isinstance(model, str) or not ID.fullmatch(model) or 'cloud' in model.lower():
+            return None
+        return model if ':' in model.rsplit('/', 1)[-1] else model + ':latest'
+
+    def _local_inventory(self):
+        """Read installed model metadata from the configured private Ollama host."""
+        if not self.require_local_inventory:
+            return 'disabled', frozenset()
+        # Separate lock; do not hold general router lock during network I/O.
+        if not self.inventory_lock.acquire(blocking=False):
+            return 'refreshing', frozenset()
+        try:
+            now = self.mono()
+            ttl = 60 if self.inventory_state == 'ok' else 10
+            if 0 <= now - self.inventory_at < ttl:
+                return self.inventory_state, self.inventory_models
+            self.inventory_models = frozenset()
+            self.inventory_state = 'unavailable'
+            try:
+                status, response, _ = self.transport(self.ollama[:-3] + '/api/tags', None, '', 2)
+                if status == 200 and isinstance(response, dict) and isinstance(response.get('models'), list):
+                    installed = set()
+                    for row in response['models'][:2000]:
+                        if not isinstance(row, dict) or row.get('remote_model') or row.get('remote_host'):
+                            continue
+                        model = self._local_model_id(row.get('name') or row.get('model'))
+                        if model:
+                            installed.add(model)
+                    self.inventory_models = frozenset(installed)
+                    self.inventory_state = 'ok'
+            except (OSError, ValueError, TypeError):
+                pass
+            finally:
+                self.inventory_at = self.mono()
+            return self.inventory_state, self.inventory_models
+        finally:
+            self.inventory_lock.release()
+
+    def _inventory_allows(self, r, inventory):
+        return (r['stage'] != 2 or not self.require_local_inventory or
+                (inventory[0] == 'ok' and self._local_model_id(r['model']) in inventory[1]))
 
     def _available(self, r):
         return self.mono() >= self.states.get(r['id'], (0, 0, 0))[1]
@@ -595,9 +649,10 @@ class UnifiedRouter:
         if local_only and public_only:
             raise HTTPProblem(400, 'conflicting_data_scope')
         free_only = free_only or public_only or local_only
+        inventory = self._local_inventory()
         items = [(i, 'route-hunter') for i in (('local',) if local_only else ALIASES)]
         items += [(r['id'], r['provider']) for r in self.routes.values()
-                  if self._configured(r) and (not free_only or r['stage'] != 3)
+                  if self._configured(r) and self._inventory_allows(r, inventory) and (not free_only or r['stage'] != 3)
                   and (public_only or r['provider'] not in PUBLIC_ONLY_PROVIDERS)
                   and (not local_only or r['stage'] == 2)]
         if not local_only:
@@ -632,6 +687,9 @@ class UnifiedRouter:
                     (r['stage']!=3 or not (free_only or alias in ('free','local')))]
             ordered = sorted(rows, key=lambda r: (0 if self.local_first and r['stage'] == 2 else r['stage'], self.states.get(r['id'], (0,0,0))[0],
                                                 self.states.get(r['id'], (0,0,0))[2] or 2_000))
+        if self.require_local_inventory and any(r['stage'] == 2 for r in ordered):
+            inventory = self._local_inventory()
+            ordered = [r for r in ordered if self._inventory_allows(r, inventory)]
         if not self.balance_free or alias not in ('auto', 'free'):
             return ordered
         # Read-only snapshot for ranking; atomic reserve remains authoritative.

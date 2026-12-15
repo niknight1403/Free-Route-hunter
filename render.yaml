@@ -92,3 +92,6 @@ services:
 
       - key: ROUTER_STARTUP_TOOL_ACCEPTANCE
         value: "false"
+
+      - key: ROUTER_OLLAMA_REQUIRE_INSTALLED
+        value: "true"
