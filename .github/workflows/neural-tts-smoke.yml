@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'plugins/tts_neural.py'
+      - 'plugins/piper_worker.py'
       - 'plugins/tool_gateway.py'
       - 'scripts/install_piper_voices.py'
       - 'requirements-neural-tts.txt'
@@ -20,7 +21,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: pip install -r requirements-neural-tts.txt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-neural-tts.txt
+      - run: python -I -c 'from piper_tts import PiperVoice; print("Piper isolated import OK")'
       - run: python -m scripts.install_piper_voices --dir "$FRH_PIPER_VOICE_DIR"
       - name: Real German and English speech
         run: |

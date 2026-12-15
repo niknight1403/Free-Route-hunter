@@ -1,7 +1,8 @@
 """Optional offline Piper voices: fixed local files; no runtime downloads."""
 import base64
 import os
-import shutil
+import sys
+import importlib.util
 import subprocess
 import tempfile
 import threading
@@ -13,7 +14,7 @@ _SLOT=threading.BoundedSemaphore(1)
 
 def voice_path(language):
     root=os.environ.get('FRH_PIPER_VOICE_DIR')
-    if not root or language not in VOICES or not shutil.which('piper'):
+    if not root or language not in VOICES or importlib.util.find_spec('piper_tts') is None:
         return None
     p=Path(root)/(VOICES[language]+'.onnx')
     return p if p.is_file() and Path(str(p)+'.json').is_file() else None
@@ -35,7 +36,7 @@ def synthesize(text,language='de'):
             out=Path(tmp)/'speech.wav'
             src.write_text(text,encoding='utf-8')
             try:
-                subprocess.run([shutil.which('piper'),'-m',str(model),'-f',str(out),'--input-file',str(src)],
+                subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('piper_worker.py')),str(model),str(src),str(out)],
                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                                timeout=45,check=True,env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),
                                    'LANG':'C.UTF-8','OMP_NUM_THREADS':'1','OPENBLAS_NUM_THREADS':'1','HOME':tmp})

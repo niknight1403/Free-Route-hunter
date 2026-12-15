@@ -29,3 +29,28 @@ def test_dev_tools():
 def test_gpu_evidence_rejects_cpu():
     from scripts.verify_gpu_evidence import verify
     with pytest.raises(ValueError): verify({'device':'CPU','passes':2})
+
+
+def test_router_prefers_coder_and_preserves_local_only(tmp_path):
+    import json
+    from pathlib import Path
+    from route_hunter_runner import _resolve_env_placeholders
+    from unified_router import UnifiedRouter
+    config=_resolve_env_placeholders(json.loads(Path('routes.json').read_text()))
+    calls=[]
+    def upstream(url,body,token,timeout):
+        calls.append((url,body))
+        assert url.startswith('http://127.0.0.1:11434/')
+        if url.endswith('/api/tags'):
+            return 200,{'models':[{'name':'qwen2.5-coder:7b','size':100*1024**2},{'name':'qwen2.5:1.5b','size':80*1024**2}]},None
+        if url.endswith('/api/ps'):
+            return 200,{'models':[{'name':'qwen2.5-coder:7b','size_vram':0}]},None
+        assert 'task_hint' not in body
+        return 200,{'choices':[{'message':{'role':'assistant','content':'ok'},'finish_reason':'stop'}]},None
+    r=UnifiedRouter(config,tmp_path/'ledger.db',env={'ROUTER_OLLAMA_REQUIRE_INSTALLED':'true',
+        'ROUTER_SMART_TASKS':'true','ROUTER_RESOURCE_GUARD':'true','ROUTER_LOCAL_RAM_BUDGET_MIB':'1024',
+        'OPENROUTER_API_KEY':'fixture'},transport=upstream)
+    _,evidence,_=r.chat({'model':'auto','messages':[{'role':'user','content':'Implement Python code'}]},local_only=True)
+    assert evidence['id']=='ollama-coder' and evidence['task']=='coding'
+    assert r.route_status()['lastLocalGpuObservation']['residentVramBytes']==0
+    assert len(calls)==3
