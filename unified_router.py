@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from quota_store import QuotaStore
+from plugins.task_router import classify, rank
+from plugins.resource_guard import LocalGuard
 from circuit_store import CircuitStore
 from plugins.catalog_audit import eligible
 from plugins.capability_manifest import capability_manifest
@@ -299,6 +301,13 @@ class UnifiedRouter:
         self.inventory_at = float('-inf')
         self.inventory_state = 'unknown'
         self.inventory_models = frozenset()
+        self.inventory_sizes = {}
+        self.smart_tasks = self.env.get('ROUTER_SMART_TASKS') == 'true'
+        self.local_guard = LocalGuard(_limit(self.env,'ROUTER_LOCAL_MAX_PARALLEL',1,1,8),
+                                      _limit(self.env,'ROUTER_LOCAL_RAM_BUDGET_MIB',0,0,1048576),
+                                      self.env.get('ROUTER_OLLAMA_COLOCATED') == 'true')
+        self.resource_guard_enabled = self.env.get('ROUTER_RESOURCE_GUARD') == 'true'
+        self.last_local_gpu = None
         self.max_output = _limit(self.env, 'ROUTER_MAX_OUTPUT_TOKENS', 2048, 1, 32768)
         self.max_paid_input = _limit(self.env, 'ROUTER_PAID_MAX_INPUT_TOKENS', 8192, 1, 131072)
         self.state_dsn = self.env.get('ROUTER_STATE_DATABASE_URL', '')
@@ -433,6 +442,10 @@ class UnifiedRouter:
                     'toolAcceptance': dict(self.tool_acceptance) if self.tool_acceptance else None,
                     'quotaBalancingEnabled': self.balance_free,
                     'localInventoryState': inventory[0],
+                    'smartTaskRoutingEnabled': self.smart_tasks,
+                    'resourceGuardEnabled': self.resource_guard_enabled,
+                    'localResources': self.local_guard.status() if self.resource_guard_enabled else None,
+                    'lastLocalGpuObservation': self.last_local_gpu,
                     'prepaidEnabled': self.prepaid,
                     'providers': [{'provider': p, **quotas[limits[p][0]]} for p in sorted(limits)],
                     'routes': rows}
@@ -584,6 +597,7 @@ class UnifiedRouter:
             if 0 <= now - self.inventory_at < ttl:
                 return self.inventory_state, self.inventory_models
             self.inventory_models = frozenset()
+            self.inventory_sizes = {}
             self.inventory_state = 'unavailable'
             try:
                 status, response, _ = self.transport(self.ollama[:-3] + '/api/tags', None, '', 2)
@@ -595,6 +609,9 @@ class UnifiedRouter:
                         model = self._local_model_id(row.get('name') or row.get('model'))
                         if model:
                             installed.add(model)
+                            size = row.get('size')
+                            if type(size) is int and 0 < size < 2**50:
+                                self.inventory_sizes[model] = size
                     self.inventory_models = frozenset(installed)
                     self.inventory_state = 'ok'
             except (OSError, ValueError, TypeError):
@@ -608,6 +625,23 @@ class UnifiedRouter:
     def _inventory_allows(self, r, inventory):
         return (r['stage'] != 2 or not self.require_local_inventory or
                 (inventory[0] == 'ok' and self._local_model_id(r['model']) in inventory[1]))
+
+    def _observe_gpu(self, r):
+        # Ollama reports resident VRAM, not available VRAM or proof of GPU execution.
+        try:
+            status, data, _ = self.transport(self.ollama[:-3]+'/api/ps',None,'',2)
+            models = data.get('models') if isinstance(data,dict) else None
+            if status==200 and isinstance(models,list):
+                for row in models[:100]:
+                    if not isinstance(row,dict): continue
+                    if self._local_model_id(row.get('name') or row.get('model')) != self._local_model_id(r['model']): continue
+                    size=row.get('size_vram')
+                    if type(size) is int and 0<=size<2**50:
+                        self.last_local_gpu={'route':r['id'],'residentVramBytes':size,
+                                             'at':datetime.now(timezone.utc).isoformat()}
+                        return
+        except (OSError,ValueError,TypeError):
+            pass
 
     def _available(self, r):
         return self.mono() >= self.states.get(r['id'], (0, 0, 0))[1]
@@ -659,7 +693,7 @@ class UnifiedRouter:
             items += [(model, 'openrouter') for model in self._discovery()]
         return {'object':'list','data':[{'id':i,'object':'model','created':0,'owned_by':p} for i,p in items]}
 
-    def _candidates(self, alias, free_only, *, public_only=False, local_only=False):
+    def _candidates(self, alias, free_only, *, public_only=False, local_only=False, task='general'):
         if local_only and public_only:
             raise HTTPProblem(400, 'conflicting_data_scope')
         if local_only:
@@ -686,6 +720,7 @@ class UnifiedRouter:
                     (alias != 'local' or r['stage']==2) and
                     (r['stage']!=3 or not (free_only or alias in ('free','local')))]
             ordered = sorted(rows, key=lambda r: (0 if self.local_first and r['stage'] == 2 else r['stage'], self.states.get(r['id'], (0,0,0))[0],
+                                                rank(r, task) if self.smart_tasks else 0,
                                                 self.states.get(r['id'], (0,0,0))[2] or 2_000))
         if self.require_local_inventory and any(r['stage'] == 2 for r in ordered):
             inventory = self._local_inventory()
@@ -783,11 +818,15 @@ class UnifiedRouter:
     def chat(self, request, free_only=False, *, public_only=False, local_only=False):
         free_only = free_only or public_only or local_only
         alias, payload, stream = self._payload(request)
+        try:
+            task = classify(payload, request.get('task_hint','auto')) if self.smart_tasks else 'general'
+        except (ValueError, AttributeError):
+            raise HTTPProblem(400, 'invalid_task_hint') from None
         if not self.slots.acquire(blocking=False):
             raise HTTPProblem(503,'router_busy')
         try:
             deadline=self.mono()+self.deadline
-            for r in self._candidates(alias,free_only,public_only=public_only,local_only=local_only):
+            for r in self._candidates(alias,free_only,public_only=public_only,local_only=local_only,task=task):
                 remaining=deadline-self.mono()
                 if remaining<=0:
                     break
@@ -821,6 +860,12 @@ class UnifiedRouter:
                     wire['options'] = wire_options
                 if r['provider']=='openrouter' and stage==1:
                     wire['provider']={'max_price': {'prompt':0, 'completion':0}}
+                local_ticket = None
+                if stage == 2 and self.resource_guard_enabled:
+                    local_ticket = self.local_guard.acquire(self.inventory_sizes.get(self._local_model_id(r['model'])))
+                    if local_ticket is None:
+                        self.circuits.abandon(circuit_id,ticket)
+                        continue
                 start=self.mono()
                 try:
                     status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else self.cloud_timeout if stage==1 else 9))
@@ -829,6 +874,9 @@ class UnifiedRouter:
                 except Exception:
                     self.circuits.abandon(circuit_id, ticket)
                     raise
+                finally:
+                    if local_ticket is not None:
+                        self.local_guard.release(local_ticket)
                 if stage == 1 and status == 429:
                     self.quota_store.cooldown(scope, max(60, _retry_after(retry)))
                 elif stage == 1 and status in (401, 402):
@@ -844,7 +892,9 @@ class UnifiedRouter:
                     elapsed=(self.mono()-start)*1000
                     self.circuits.complete(circuit_id, ticket, True)
                     self._record(r,True,elapsed)
-                    return response,self._public(r,round(elapsed)),stream
+                    if stage == 2 and self.resource_guard_enabled and deadline-self.mono()>2:
+                        self._observe_gpu(r)
+                    return response,{**self._public(r,round(elapsed)), 'task':task},stream
                 self.circuits.complete(circuit_id, ticket, False, status, _retry_after(retry))
                 self._record(r,False,(self.mono()-start)*1000,status,retry)
             raise HTTPProblem(503,'no_eligible_route')
@@ -882,6 +932,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('X-Route-Hunter-Provider',route['provider'])
             self.send_header('X-Route-Hunter-Cost-Tier',route['costTier'])
             self.send_header('X-Route-Hunter-Stage',str(route['stage']))
+            if 'task' in route:
+                self.send_header('X-Route-Hunter-Task',route['task'])
         self.end_headers()
 
     def _json(self, status, payload, route=None):

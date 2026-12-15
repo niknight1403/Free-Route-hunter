@@ -1,0 +1,44 @@
+name: Explicit free Kaggle GPU acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_free_quota:
+        description: Confirm verified free Kaggle quota, no paid plan, and permission to run private public-prompt notebook
+        type: boolean
+        required: true
+      owner:
+        description: Authorized Kaggle account name
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  gpu:
+    if: inputs.confirm_free_quota == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+      KAGGLE_OWNER: ${{ inputs.owner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify authorized credential exists
+        run: test -n "$KAGGLE_API_TOKEN"
+      - run: pip install kaggle
+      - name: Submit one bounded private GPU batch
+        run: |
+          printf '%s' '["Write a Python function to add two integers.","Explain binary search in two sentences."]' > /tmp/prompts.json
+          python -m scripts.prepare_kaggle_gpu --owner "$KAGGLE_OWNER" --slug "frh-gpu-${GITHUB_RUN_ID}" --output /tmp/frh-gpu --prompts /tmp/prompts.json --public-data-confirmed --submit --confirm-free-quota
+      - name: Read provider result and validate GPU evidence
+        run: |
+          for i in $(seq 1 50); do
+            status="$(kaggle kernels status "$KAGGLE_OWNER/frh-gpu-${GITHUB_RUN_ID}" | tr '[:upper:]' '[:lower:]')"
+            case "$status" in
+              *complete*) kaggle kernels output "$KAGGLE_OWNER/frh-gpu-${GITHUB_RUN_ID}" -p /tmp/frh-output; python -m scripts.verify_gpu_evidence /tmp/frh-output/frh-results.json; exit 0 ;;
+              *error*|*cancel*) exit 1 ;;
+            esac
+            sleep 25
+          done
+          exit 1

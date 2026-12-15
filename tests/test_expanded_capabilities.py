@@ -35,9 +35,13 @@ def test_real_mcp_stdio():
             async with ClientSession(read,write) as session:
                 await session.initialize()
                 tools=await session.list_tools()
-                assert {x.name for x in tools.tools}=={'context_chunk','json_check','tts_wav'}
+                assert {x.name for x in tools.tools}=={'context_chunk','json_check','tts_wav','python_check','sha256_text','text_diff'}
                 result=await session.call_tool('json_check',{'text':'{"ok":true}'})
                 assert unpack(result)['result']['valid'] is True
+                parsed=await session.call_tool('python_check',{'text':'x=1'})
+                assert unpack(parsed)['result']['valid'] is True
+                diff=await session.call_tool('text_diff',{'text':'a','after':'b'})
+                assert '-a' in unpack(diff)['result']['diff']
                 speech=await session.call_tool('tts_wav',{'text':'Hallo Welt'})
                 assert not speech.isError
                 with wave.open(io.BytesIO(base64.b64decode(unpack(speech)['result']['audio_base64'])),'rb') as wav:

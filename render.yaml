@@ -95,3 +95,8 @@ services:
 
       - key: ROUTER_OLLAMA_REQUIRE_INSTALLED
         value: "true"
+
+      - key: ROUTER_SMART_TASKS
+        value: "true"
+      - key: ROUTER_RESOURCE_GUARD
+        value: "true"

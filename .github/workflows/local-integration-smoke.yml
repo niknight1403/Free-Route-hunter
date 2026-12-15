@@ -2,6 +2,9 @@ name: Real LiteLLM local runtime smoke
 on:
   pull_request:
     paths:
+      - 'unified_router.py'
+      - 'plugins/task_router.py'
+      - 'plugins/resource_guard.py'
       - 'compose*.yaml'
       - 'config/litellm_config.yaml'
       - 'config/compose.cpu-smoke.yaml'

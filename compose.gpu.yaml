@@ -12,6 +12,8 @@ services:
     image: "${FRH_OLLAMA_IMAGE:-ollama/ollama:0.40.21}"
     environment:
       OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
     volumes:
       - ollama-models:/root/.ollama
     deploy:
