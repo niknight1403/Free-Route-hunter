@@ -316,6 +316,7 @@ class UnifiedRouter:
         self.observed = {}
         self.startup_probes = {}
         self.gateway_acceptance = None
+        self.tool_acceptance = None
         self.catalog = ()
         self.catalog_at = float('-inf')
         self.catalog_db = str(db_path)
@@ -419,6 +420,8 @@ class UnifiedRouter:
                     'observationsSinceProcessStart': True,
                     'startupPublicProbes': [dict(self.startup_probes[p]) for p in sorted(self.startup_probes)],
                     'gatewayAcceptance': dict(self.gateway_acceptance) if self.gateway_acceptance else None,
+                    'toolAcceptance': dict(self.tool_acceptance) if self.tool_acceptance else None,
+                    'quotaBalancingEnabled': self.balance_free,
                     'prepaidEnabled': self.prepaid,
                     'providers': [{'provider': p, **quotas[limits[p][0]]} for p in sorted(limits)],
                     'routes': rows}
@@ -511,6 +514,35 @@ class UnifiedRouter:
         with self.lock:
             self.gateway_acceptance = result.copy()
         print('FRH_GATEWAY_ACCEPTANCE ' + json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
+        return result
+
+    def run_tool_acceptance(self, port):
+        """One explicit, persisted, two-pass production tools-only HTTP check."""
+        if self.env.get('ROUTER_STARTUP_TOOL_ACCEPTANCE') != 'true' or self.prepaid:
+            return None
+        result = {'passes': 0, 'toolsVerified': False, 'ttsVerified': False,
+                  'inferenceVerified': False}
+        try:
+            if not self.key or self.keyless:
+                result['state'] = 'not_configured'
+            elif not self.quota_store.reserve('startup-tool-acceptance', 1, 1, 0):
+                result['state'] = 'quota_or_cooldown'
+            else:
+                from scripts.verify_gateway import verify
+                evidence = verify('http://127.0.0.1:' + str(port), self.key,
+                                  require_inference=False, require_tts=True)
+                passes = evidence['passes']
+                result.update(state='attempted', passes=len(passes),
+                              toolsVerified=len(passes)==2 and all(p['tools_verified'] for p in passes),
+                              ttsVerified=len(passes)==2 and all(p['tts_verified'] for p in passes))
+        except Exception:
+            # This diagnostic must never expose an exception containing a secret,
+            # request content, or generated audio; no automatic retry.
+            result['state'] = 'verification_failed'
+        result['at'] = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            self.tool_acceptance = result.copy()
+        print('FRH_TOOL_ACCEPTANCE ' + json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
         return result
 
     def health(self):
@@ -869,4 +901,7 @@ def serve(config, db_path):
         if router.env.get('ROUTER_STARTUP_GATEWAY_ACCEPTANCE') == 'true' and not router.prepaid:
             threading.Thread(target=router.run_gateway_acceptance, args=(server.server_port,), daemon=True,
                              name='local-gateway-acceptance').start()
+        if router.env.get('ROUTER_STARTUP_TOOL_ACCEPTANCE') == 'true' and not router.prepaid:
+            threading.Thread(target=router.run_tool_acceptance, args=(server.server_port,), daemon=True,
+                             name='local-tool-acceptance').start()
         server.serve_forever()

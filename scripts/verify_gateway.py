@@ -1,18 +1,21 @@
 """Two-pass gateway acceptance; real HTTP only, never simulate provider success."""
 import argparse
+import base64
+import io
+import wave
 import json
 import os
 import re
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, build_opener
+from urllib.request import Request, build_opener, ProxyHandler
 from scripts.sync_capabilities import NoRedirect, validate_manifest
 
 MAX_BYTES = 2_000_000
 
 
-def verify(base_url, key, *, require_inference=True, route_ids=()):
+def verify(base_url, key, *, require_inference=True, route_ids=(), require_tts=False):
     cfg = json.loads((Path(__file__).resolve().parents[1] / 'routes.json').read_text())
     expected = {r['id']: r['provider'] for r in cfg['unified_proxy']['routes'] if r['stage'] == 1 and r['cost_tier'] == 'free'}
     if (len(route_ids) > 10 or len(set(route_ids)) != len(route_ids) or
@@ -25,7 +28,7 @@ def verify(base_url, key, *, require_inference=True, route_ids=()):
             or not isinstance(key, str) or not re.fullmatch(r"[!-~]{16,512}", key)):
         raise ValueError("Invalid gateway configuration")
     origin = base.scheme + "://" + base.netloc
-    opener = build_opener(NoRedirect())
+    opener = build_opener(ProxyHandler({}), NoRedirect())
     headers = {"Authorization": "Bearer " + key, "X-Route-Hunter-Free-Only": "1",
                "X-Route-Hunter-Public-Only": "1", "Content-Type": "application/json"}
 
@@ -75,6 +78,19 @@ def verify(base_url, key, *, require_inference=True, route_ids=()):
             raise ValueError("Chunk tool acceptance failed")
         row = {"catalog_revision": manifest["revision"], "tools_verified": True,
                "inference_verified": False}
+        if require_tts:
+            if "tts_wav" not in available:
+                raise ValueError("TTS tool unavailable")
+            speech = tool("tts_wav", {"text": "Guten Tag, Free Route Hunter.", "language": "de"})
+            if not isinstance(speech, dict) or speech.get("mime_type") != "audio/wav":
+                raise ValueError("Invalid TTS metadata")
+            raw = base64.b64decode(speech["audio_base64"], validate=True)
+            with wave.open(io.BytesIO(raw), "rb") as wav:
+                if (wav.getnframes() <= 0 or wav.getnchannels() != 1
+                        or wav.getframerate() != speech.get("sample_rate")
+                        or not any(wav.readframes(wav.getnframes()))):
+                    raise ValueError("Invalid or silent WAV")
+            row["tts_verified"] = True
         if require_inference:
             models, _ = get("/v1/models")
             if not any(isinstance(m, dict) and m.get("id") == "free" for m in models.get("data", [])):
@@ -112,12 +128,13 @@ def verify(base_url, key, *, require_inference=True, route_ids=()):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools-only", action="store_true", help="Explicitly omit inference; not full live acceptance")
+    parser.add_argument("--require-tts", action="store_true", help="Require real non-silent local WAV in both passes")
     parser.add_argument("--route", action="append", default=[], help="Additionally require a configured free cloud route; repeat for multiple routes")
     args = parser.parse_args()
     try:
         result = verify(os.getenv("FREE_ROUTE_HUNTER_BASE_URL", ""), os.getenv("FREE_ROUTE_HUNTER_API_KEY", ""),
-                        require_inference=not args.tools_only, route_ids=args.route)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+                        require_inference=not args.tools_only, route_ids=args.route, require_tts=args.require_tts)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, wave.Error, EOFError):
         parser.exit(1, "Gateway acceptance failed; no success claim.\n")
     print(json.dumps(result, indent=2))
 

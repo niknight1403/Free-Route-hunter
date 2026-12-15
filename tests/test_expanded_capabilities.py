@@ -83,3 +83,31 @@ def test_real_http_tts(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=3)
+
+
+def test_two_pass_production_tools_acceptance(tmp_path, capsys):
+    import threading
+    from pathlib import Path
+    from route_hunter_runner import _resolve_env_placeholders
+    from unified_router import UnifiedRouter, RouterHTTPServer
+    config = _resolve_env_placeholders(json.loads(Path('routes.json').read_text()))
+    env = {'MASTER_ROUTER_KEY':'fixture-tools-key-not-for-production',
+           'ROUTER_STARTUP_TOOL_ACCEPTANCE':'true', 'ROUTER_BALANCE_FREE_QUOTA':'true'}
+    router = UnifiedRouter(config, tmp_path/'ledger.db', env=env,
+                           transport=lambda *_:pytest.fail('tool acceptance must not call any upstream'))
+    with RouterHTTPServer(('127.0.0.1',0),router) as server:
+        thread=threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            result = router.run_tool_acceptance(server.server_port)
+            assert result['passes']==2 and result['toolsVerified'] and result['ttsVerified']
+            assert not result['inferenceVerified']
+            status=router.route_status()
+            assert status['toolAcceptance']==result and status['quotaBalancingEnabled']
+            assert 'fixture-tools-key-not-for-production' not in capsys.readouterr().out
+            assert router.run_tool_acceptance(server.server_port)['state']=='quota_or_cooldown'
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+    env['ROUTER_STARTUP_TOOL_ACCEPTANCE']='false'
+    assert router.run_tool_acceptance(1) is None

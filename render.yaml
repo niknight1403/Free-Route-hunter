@@ -89,3 +89,6 @@ services:
 
       - key: ROUTER_BALANCE_FREE_QUOTA
         value: "false"
+
+      - key: ROUTER_STARTUP_TOOL_ACCEPTANCE
+        value: "false"
