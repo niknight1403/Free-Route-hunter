@@ -537,3 +537,47 @@ def test_local_only_http_headers_fail_closed(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=3)
+
+
+def test_installed_inventory_excludes_missing_and_cloud_entries(tmp_path):
+    calls=[]
+    def upstream(url,body,token,timeout):
+        calls.append((url,body,token))
+        if url.endswith('/api/tags'):
+            assert body is None and not token
+            return 200,{'models':[{'name':'qwen2.5-coder:0.5b'},
+                                  {'name':'qwen2.5:1.5b','remote_host':'example.invalid'},
+                                  {'name':'qwen3:cloud'}]},None
+        assert body['model']=='qwen2.5-coder:0.5b'
+        return 200,REPLY,None
+    env={'ROUTER_OLLAMA_REQUIRE_INSTALLED':'true','ROUTER_OLLAMA_EXTRA_MODELS':'true'}
+    r=make(tmp_path,env,upstream)
+    assert {m['id'] for m in r.models(local_only=True)['data']}=={'local','ollama-coder-tiny'}
+    assert r.chat(PAYLOAD,local_only=True)[1]['id']=='ollama-coder-tiny'
+    assert sum(url.endswith('/api/tags') for url,_,_ in calls)==1
+    status=r.route_status()
+    assert status['localInventoryState']=='ok'
+    entries={x['id']:x for x in status['routes']}
+    assert entries['ollama-coder-tiny']['installedLocally'] is True
+    assert entries['ollama-small']['installedLocally'] is False
+    assert not entries['ollama-small']['eligibleLocally']
+
+def test_stale_local_inventory_fails_closed(tmp_path):
+    now=[100.]
+    calls=[]
+    def upstream(url,body,token,timeout):
+        calls.append(url)
+        assert url.endswith('/api/tags')
+        if len(calls)==1:
+            return 200,{'models':[{'model':'qwen2.5:1.5b'}]},None
+        return 503,None,None
+    r=UnifiedRouter(_resolve_env_placeholders(copy.deepcopy(CONFIG)),tmp_path/'ledger.db',
+                    env={'ROUTER_OLLAMA_REQUIRE_INSTALLED':'true'},transport=upstream,
+                    monotonic=lambda:now[0])
+    assert 'ollama-small' in {x['id'] for x in r.models(local_only=True)['data']}
+    now[0]+=61
+    assert r.models(local_only=True)['data']==[{'id':'local','object':'model','created':0,'owned_by':'route-hunter'}]
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat(PAYLOAD,local_only=True)
+    assert r.route_status()['localInventoryState']=='unavailable'
+    assert len(calls)==2

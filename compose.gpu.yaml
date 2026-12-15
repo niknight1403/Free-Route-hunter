@@ -4,6 +4,7 @@ services:
     environment:
       OLLAMA_BASE_URL: "http://ollama:11434"
       ROUTER_OLLAMA_EXTRA_MODELS: "true"
+      ROUTER_OLLAMA_REQUIRE_INSTALLED: "true"
       ROUTER_LOCAL_FIRST: "true"
       ROUTER_STRICT_FREE_ONLY: "true"
       ROUTER_ENABLE_PREPAID: "false"

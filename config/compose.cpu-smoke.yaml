@@ -4,7 +4,8 @@ services:
     environment:
       OLLAMA_BASE_URL: "http://ollama:11434"
       OLLAMA_CODER_MODEL: "qwen2.5-coder:0.5b"
-      OLLAMA_SMALL_MODEL: "qwen2.5-coder:0.5b"
+      OLLAMA_SMALL_MODEL: "qwen2.5:1.5b"
+      ROUTER_OLLAMA_REQUIRE_INSTALLED: "true"
       ROUTER_LOCAL_FIRST: "true"
   ollama:
     image: ollama/ollama:0.40.21
