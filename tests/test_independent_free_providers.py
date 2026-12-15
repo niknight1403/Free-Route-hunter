@@ -459,3 +459,81 @@ def test_quota_balancing_spreads_provider_groups(tmp_path):
     assert not any(x['provider']=='sambanova' for x in r._candidates('free',True,public_only=True))
     assert r._candidates('sambanova-oss-free',True)[0]['provider']=='sambanova'
     assert not any(x['provider']=='kilo' for x in r._candidates('free',True))
+
+
+def test_local_only_never_discovers_or_dispatches_cloud(tmp_path):
+    calls=[]
+    def upstream(url,body,token,timeout):
+        calls.append((url,token))
+        assert url.startswith('http://127.0.0.1:11434/')
+        assert token==''
+        return 200,REPLY,None
+    r=make(tmp_path,{**ENV,'OPENROUTER_API_KEY':'fixture','ROUTER_OLLAMA_EXTRA_MODELS':'true'},upstream)
+    assert r.chat({**PAYLOAD,'model':'auto'},local_only=True)[1]['provider']=='ollama'
+    for route in ('kilo-free','vendor/free:free','openrouter-prepaid'):
+        with pytest.raises(HTTPProblem) as denied:
+            r.chat({**PAYLOAD,'model':route},local_only=True)
+        assert denied.value.status==403
+    rows=r.models(local_only=True)['data']
+    assert all(x['owned_by']=='ollama' or x['id']=='local' for x in rows)
+    assert 'ollama-qwen3-tiny' in {x['id'] for x in rows}
+    assert len(calls)==1
+    with pytest.raises(HTTPProblem) as conflict:
+        r.chat(PAYLOAD,local_only=True,public_only=True)
+    assert conflict.value.status==400
+
+def test_local_only_failure_never_falls_back_to_cloud(tmp_path):
+    calls=[]
+    def upstream(url,*_):
+        calls.append(url)
+        assert url.startswith('http://127.0.0.1:11434/')
+        return 503,None,None
+    r=make(tmp_path,{**ENV,'OPENROUTER_API_KEY':'fixture','ROUTER_BALANCE_FREE_QUOTA':'true'},upstream)
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat(PAYLOAD,local_only=True)
+    assert calls
+
+def test_local_only_http_headers_fail_closed(tmp_path):
+    import threading
+    import urllib.request
+    import urllib.error
+    import http.client
+    from unified_router import RouterHTTPServer
+    key='fixture-local-only-key'
+    calls=[]
+    def upstream(url,body,token,timeout):
+        calls.append(url)
+        assert url.startswith('http://127.0.0.1:11434/')
+        return 200,REPLY,None
+    r=make(tmp_path,{**ENV,'MASTER_ROUTER_KEY':key,'OPENROUTER_API_KEY':'fixture'},upstream)
+    with RouterHTTPServer(('127.0.0.1',0),r) as server:
+        thread=threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            def request(path,headers,body=None):
+                conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=10)
+                try:
+                    conn.putrequest('POST' if body else 'GET',path)
+                    conn.putheader('Authorization','Bearer '+key)
+                    for name,value in headers:
+                        conn.putheader(name,value)
+                    if body:
+                        conn.putheader('Content-Type','application/json')
+                        conn.putheader('Content-Length',str(len(body)))
+                    conn.endheaders(body)
+                    resp=conn.getresponse()
+                    return resp.status,json.loads(resp.read())
+                finally:
+                    conn.close()
+            local=[('X-Route-Hunter-Local-Only','1')]
+            assert request('/v1/models',local)[0]==200
+            assert not calls
+            body=json.dumps({**PAYLOAD,'model':'auto'}).encode()
+            assert request('/v1/chat/completions',local,body)[0]==200
+            assert len(calls)==1
+            for bad in (local+local,[('X-Route-Hunter-Local-Only','0')],local+[('X-Route-Hunter-Public-Only','1')]):
+                assert request('/v1/chat/completions',bad,body)[0]==400
+            assert len(calls)==1
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)

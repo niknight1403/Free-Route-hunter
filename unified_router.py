@@ -366,7 +366,9 @@ class UnifiedRouter:
             key, models = CURRENT_FREE_MODELS[provider]
             if r.get('key_env') != key or r['model'] not in models:
                 return False
-        if r['id'] in ('ollama-coder-tiny', 'ollama-coder-light') and self.env.get('ROUTER_OLLAMA_EXTRA_MODELS') != 'true':
+        if r['id'] in ('ollama-coder-tiny', 'ollama-coder-light',
+                       'ollama-qwen3-tiny', 'ollama-qwen3-light', 'ollama-qwen3-4b',
+                       'ollama-gemma3-light', 'ollama-deepseek-light') and self.env.get('ROUTER_OLLAMA_EXTRA_MODELS') != 'true':
             return False
         if provider == 'ollama' and 'cloud' in r['model'].lower():
             return False
@@ -589,17 +591,29 @@ class UnifiedRouter:
                 conn.execute("INSERT INTO free_model_catalog VALUES ('openrouter', ?, ?) ON CONFLICT(provider) DO UPDATE SET fetched_at=excluded.fetched_at, models=excluded.models", (time.time(), json.dumps(self.catalog)))
             return self.catalog
 
-    def models(self, free_only=False, *, public_only=False):
-        free_only = free_only or public_only
-        items = [(i, 'route-hunter') for i in ALIASES]
+    def models(self, free_only=False, *, public_only=False, local_only=False):
+        if local_only and public_only:
+            raise HTTPProblem(400, 'conflicting_data_scope')
+        free_only = free_only or public_only or local_only
+        items = [(i, 'route-hunter') for i in (('local',) if local_only else ALIASES)]
         items += [(r['id'], r['provider']) for r in self.routes.values()
                   if self._configured(r) and (not free_only or r['stage'] != 3)
-                  and (public_only or r['provider'] not in PUBLIC_ONLY_PROVIDERS)]
-        items += [(model, 'openrouter') for model in self._discovery()]
+                  and (public_only or r['provider'] not in PUBLIC_ONLY_PROVIDERS)
+                  and (not local_only or r['stage'] == 2)]
+        if not local_only:
+            items += [(model, 'openrouter') for model in self._discovery()]
         return {'object':'list','data':[{'id':i,'object':'model','created':0,'owned_by':p} for i,p in items]}
 
-    def _candidates(self, alias, free_only, *, public_only=False):
-        free_only = free_only or public_only
+    def _candidates(self, alias, free_only, *, public_only=False, local_only=False):
+        if local_only and public_only:
+            raise HTTPProblem(400, 'conflicting_data_scope')
+        if local_only:
+            # Never discover a remote model or send a prompt to a cloud route.
+            if alias in ALIASES:
+                alias = 'local'
+            elif alias not in self.routes or self.routes[alias]['stage'] != 2:
+                raise HTTPProblem(403, 'local_only_route_required')
+        free_only = free_only or public_only or local_only
         if alias in ALIASES:
             rows = [r for r in self.routes.values() if r['provider'] != 'ovh']
         elif alias in self.routes:
@@ -708,14 +722,14 @@ class UnifiedRouter:
                 _limit(self.env, prefix+'_RPM', rpm, 1, rpm),
                 _limit(self.env, prefix+'_RPD', rpd, 1, rpd))
 
-    def chat(self, request, free_only=False, *, public_only=False):
-        free_only = free_only or public_only
+    def chat(self, request, free_only=False, *, public_only=False, local_only=False):
+        free_only = free_only or public_only or local_only
         alias, payload, stream = self._payload(request)
         if not self.slots.acquire(blocking=False):
             raise HTTPProblem(503,'router_busy')
         try:
             deadline=self.mono()+self.deadline
-            for r in self._candidates(alias,free_only,public_only=public_only):
+            for r in self._candidates(alias,free_only,public_only=public_only,local_only=local_only):
                 remaining=deadline-self.mono()
                 if remaining<=0:
                     break
@@ -841,7 +855,13 @@ class Handler(BaseHTTPRequestHandler):
             if not router.authorized(self.headers.get('Authorization',''),self.client_address[0]):
                 raise HTTPProblem(401,'unauthorized')
             public_only=self.headers.get_all('X-Route-Hunter-Public-Only') == ['1']
-            free_only=public_only or self.headers.get('X-Route-Hunter-Free-Only')=='1'
+            local_header = self.headers.get_all('X-Route-Hunter-Local-Only')
+            if local_header is not None and local_header != ['1']:
+                raise HTTPProblem(400, 'invalid_local_only_header')
+            local_only = local_header == ['1']
+            if local_only and self.headers.get_all('X-Route-Hunter-Public-Only') is not None:
+                raise HTTPProblem(400, 'conflicting_data_scope')
+            free_only=local_only or public_only or self.headers.get('X-Route-Hunter-Free-Only')=='1'
             if method=='GET' and self.path=='/health':
                 self._json(200,router.health())
             elif method=='GET' and self.path=='/v1/routes/status':
@@ -851,7 +871,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method=='GET' and self.path=='/v1/tools':
                 self._json(200,{'schema_version':1,'tools':available_tools()})
             elif method=='GET' and self.path=='/v1/models':
-                self._json(200,router.models(free_only,public_only=public_only))
+                self._json(200,router.models(free_only,public_only=public_only,local_only=local_only))
             elif method=='POST' and self.path in ('/v1/chat/completions','/v1/tools/execute'):
                 n=self.headers.get('Content-Length','')
                 if self.headers.get('Transfer-Encoding') or not re.fullmatch(r'[0-9]{1,8}',n):
@@ -869,7 +889,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise HTTPProblem(400,'invalid_tool_request') from None
                     self._json(200,result)
                     return
-                payload,route,stream=router.chat(body,free_only,public_only=public_only)
+                payload,route,stream=router.chat(body,free_only,public_only=public_only,local_only=local_only)
                 opts=body.get('stream_options')
                 if stream:
                     self._sse(payload,route,isinstance(opts,dict) and opts.get('include_usage') is True)
