@@ -965,8 +965,17 @@ class Handler(BaseHTTPRequestHandler):
     def _run(self, method):
         try:
             router=self.server.router
-            if not router.authorized(self.headers.get('Authorization',''),self.client_address[0]):
-                raise HTTPProblem(401,'unauthorized')
+            auth = self.headers.get('Authorization', '')
+            limited = not router.authorized(auth, self.client_address[0])
+            if limited:
+                key = router.env.get('VILLA_TOOLS_TOKEN', '')
+                if (not re.fullmatch(r'[a-f0-9]{64}', key) or
+                        not hmac.compare_digest(auth.encode(), ('Bearer '+key).encode())):
+                    raise HTTPProblem(401,'unauthorized')
+                if (method, self.path) not in {
+                    ('GET','/v1/capabilities'), ('GET','/v1/tools'), ('POST','/v1/tools/execute')
+                }:
+                    raise HTTPProblem(403,'tools_only')
             public_only=self.headers.get_all('X-Route-Hunter-Public-Only') == ['1']
             local_header = self.headers.get_all('X-Route-Hunter-Local-Only')
             if local_header is not None and local_header != ['1']:
@@ -982,7 +991,10 @@ class Handler(BaseHTTPRequestHandler):
             elif method=='GET' and self.path=='/v1/capabilities':
                 self._json(200,router.capabilities)
             elif method=='GET' and self.path=='/v1/tools':
-                self._json(200,{'schema_version':1,'tools':available_tools()})
+                tools = available_tools()
+                if limited:
+                    tools = [t for t in tools if t['id'] in ('json_check','context_chunk')]
+                self._json(200,{'schema_version':1,'tools':tools})
             elif method=='GET' and self.path=='/v1/models':
                 self._json(200,router.models(free_only,public_only=public_only,local_only=local_only))
             elif method=='POST' and self.path in ('/v1/chat/completions','/v1/tools/execute'):
@@ -996,6 +1008,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, UnicodeError, RecursionError):
                     raise HTTPProblem(400,'invalid_json') from None
                 if self.path=='/v1/tools/execute':
+                    if limited and (not isinstance(body,dict) or body.get('tool') not in ('json_check','context_chunk')):
+                        raise HTTPProblem(403,'tools_only')
                     try:
                         result=execute_tool(body)
                     except ValueError:

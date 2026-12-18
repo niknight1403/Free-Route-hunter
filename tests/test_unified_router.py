@@ -387,3 +387,29 @@ def test_named_route_acceptance_rejects_wrong_route_same_provider(tmp_path, monk
         finally:
             server.shutdown()
             thread.join(timeout=3)
+
+
+def test_villa_scoped_tools(tmp_path, monkeypatch):
+    key = 'b' * 64
+    r = router(tmp_path, monkeypatch, {'MASTER_ROUTER_KEY':'unit-fixture', 'VILLA_TOOLS_TOKEN':key}, None)
+    with RouterHTTPServer(('127.0.0.1',0),r) as server:
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            def call(path, body=None):
+                req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}'+path,
+                    headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},
+                    data=None if body is None else json.dumps(body).encode())
+                with urllib.request.urlopen(req,timeout=3) as resp:
+                    return json.load(resp)
+            assert call('/v1/capabilities')['policy']=='STRICT_FREE_ONLY'
+            assert {x['id'] for x in call('/v1/tools')['tools']}=={'context_chunk','json_check'}
+            assert call('/v1/tools/execute',{'tool':'json_check','arguments':{'text':'{}'}})['result']['valid']
+            for path,body in [('/v1/chat/completions',PAYLOAD),('/v1/routes/status',None),
+                              ('/v1/tools/execute',{'tool':'tts','arguments':{}})]:
+                with pytest.raises(urllib.error.HTTPError) as err:
+                    call(path,body)
+                assert err.value.code==403
+        finally:
+            server.shutdown()
+            t.join()
