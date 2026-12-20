@@ -1,4 +1,4 @@
 -r requirements.txt
 pytest>=9.2.0
-PyYAML>=6.0.4,<7
+PyYAML>=6.0.5,<7
 -r requirements-mcp.txt
