@@ -1,0 +1,3 @@
+[functions.probe-runner]
+verify_jwt = false
+entrypoint = "./functions/probe-runner/index.ts"
