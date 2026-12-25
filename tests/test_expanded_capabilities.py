@@ -23,11 +23,18 @@ def test_real_local_wav():
 def test_real_mcp_stdio():
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
+    def is_error(result):
+        # mcp 1.x exposes isError/structuredContent, mcp 2.x is_error/structured_content.
+        return getattr(result, 'isError', getattr(result, 'is_error', False))
+
     def unpack(result):
-        assert not result.isError
-        if result.structuredContent is not None:
-            return result.structuredContent
-        texts = [x.text for x in result.content if x.type == 'text']
+        assert not is_error(result)
+        structured = getattr(result, 'structuredContent', None)
+        if structured is None:
+            structured = getattr(result, 'structured_content', None)
+        if structured is not None:
+            return structured
+        texts = [x.text for x in result.content if getattr(x, 'type', None) == 'text']
         assert len(texts) == 1
         return json.loads(texts[0])
     async def check():
@@ -43,7 +50,7 @@ def test_real_mcp_stdio():
                 diff=await session.call_tool('text_diff',{'text':'a','after':'b'})
                 assert '-a' in unpack(diff)['result']['diff']
                 speech=await session.call_tool('tts_wav',{'text':'Hallo Welt'})
-                assert not speech.isError
+                assert not is_error(speech)
                 with wave.open(io.BytesIO(base64.b64decode(unpack(speech)['result']['audio_base64'])),'rb') as wav:
                     assert wav.getnframes()>0
     asyncio.run(asyncio.wait_for(check(),timeout=30))

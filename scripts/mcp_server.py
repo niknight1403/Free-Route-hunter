@@ -1,5 +1,8 @@
 """Local stdio MCP server for the same bounded zero-provider-cost tool allowlist."""
-from mcp.server.fastmcp import FastMCP
+try:  # mcp 2.x renamed FastMCP to MCPServer; keep both majors working.
+    from mcp.server.mcpserver import MCPServer as FastMCP
+except ImportError:  # pragma: no cover - mcp 1.x
+    from mcp.server.fastmcp import FastMCP
 from plugins.tool_gateway import execute_tool
 
 server = FastMCP('Free Route Hunter local tools')
