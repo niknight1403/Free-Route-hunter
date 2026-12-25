@@ -1,3 +1,12 @@
+## 2.4.1 (2026-12-25)
+- Bounded dynamic public free model fallback for authenticated `auto`/`free` requests carrying the public-only attestation; catalog duplicates and expired catalogs fail closed and the shared provider quota stays authoritative.
+- Dependency bumps: `mcp>=2.3.0,<3`, `piper-tts==1.9.2`, `PyYAML>=6.0.5,<7`.
+- MCP stdio server and its test accept both mcp 1.x and mcp 2.x result/import shapes.
+- Add two-pass free provider live probe workflow (`free-live-probe.yml`).
+
+## 2.4.0 (2026-12-18)
+- Smart task router, resource guard, MCP tools and Piper TTS (#30), two-pass production acceptance for development tools and smart runtime (#31), Villa-scoped stateless tool credential (#33).
+
 ## 2.3.0 (2026-12-14)
 - Add four public-only cloud route definitions, two optional local models, quarantine trial-only Cerebras.
 - Add optional LiteLLM and user-owned GPU overlays, bounded Kaggle batch submission, local eSpeak NG TTS and MCP stdio tools, daily free-catalog audit.
