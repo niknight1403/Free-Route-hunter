@@ -1,0 +1,6 @@
+{
+  "routes": {
+    "r1": [{ "status": 500, "body": { "error": "upstream down" } }],
+    "r2": [{ "status": 200, "body": { "text": "replay-ok" }, "latency_ms": 12 }]
+  }
+}

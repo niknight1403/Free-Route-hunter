@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "routes": [
+    {
+      "id": "r1",
+      "kind": "llm_api",
+      "endpoint_env": "R1_URL",
+      "capabilities": ["generate"],
+      "max_concurrency": 1,
+      "timeout_ms": 5000,
+      "cost_tier": "free",
+      "trust_level": "trusted",
+      "priority": 1
+    },
+    {
+      "id": "r2",
+      "kind": "llm_api",
+      "endpoint_env": "R2_URL",
+      "capabilities": ["generate"],
+      "max_concurrency": 1,
+      "timeout_ms": 5000,
+      "cost_tier": "free",
+      "trust_level": "trusted",
+      "priority": 2
+    }
+  ]
+}

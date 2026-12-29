@@ -1,0 +1,6 @@
+{
+  "routes": {
+    "r1": [{ "status": 200, "body": { "ok": true } }],
+    "r2": [{ "status": 401, "body": { "error": "no auth" } }]
+  }
+}

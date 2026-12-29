@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omnimesh.local/routes.schema.json",
+  "title": "OmniMesh Route Registry",
+  "type": "object",
+  "required": ["version", "routes"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "minimum": 1 },
+    "routes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/route" }
+    }
+  },
+  "$defs": {
+    "route": {
+      "type": "object",
+      "required": ["id", "kind", "capabilities", "max_concurrency", "timeout_ms", "cost_tier", "trust_level"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "description": "Eindeutige, stabile Route-ID."
+        },
+        "kind": {
+          "enum": ["llm_api", "ollama_remote", "ollama_local", "mcp_stdio_or_http", "tool_runner", "gpu_worker"]
+        },
+        "endpoint_env": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "description": "Name der Env-Variable mit der Endpoint-URL. Niemals die URL selbst."
+        },
+        "api_key_env": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "description": "Name der Env-Variable mit dem Secret. Wird nur als Bearer-Header gesendet."
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 32 }
+        },
+        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 600000 },
+        "cost_tier": { "enum": ["free", "credits", "local"] },
+        "trust_level": { "enum": ["trusted", "untrusted_quarantine"] },
+        "priority": {
+          "type": "integer",
+          "description": "Kleiner ist bevorzugt, wirkt nur als Tie-Break zum Score."
+        },
+        "model": { "type": "string", "maxLength": 120 },
+        "transport": { "enum": ["http", "stdio"] },
+        "command": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Nur fuer mcp stdio: argv des lokalen MCP-Servers."
+        },
+        "allowed_tools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "notes": { "type": "string", "maxLength": 280 }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "kind": { "enum": ["llm_api", "ollama_remote", "ollama_local", "tool_runner", "gpu_worker"] } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["endpoint_env"] }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": { "const": "mcp_stdio_or_http" },
+              "transport": { "const": "stdio" }
+            },
+            "required": ["kind", "transport"]
+          },
+          "then": { "required": ["command"] }
+        }
+      ]
+    }
+  }
+}
