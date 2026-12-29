@@ -24,6 +24,7 @@ from circuit_store import CircuitStore
 from plugins.catalog_audit import eligible
 from plugins.capability_manifest import capability_manifest
 from plugins.tool_gateway import TOOLS, execute_tool, available_tools
+from plugins import mesh_bridge
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -446,6 +447,8 @@ class UnifiedRouter:
                     'quotaBalancingEnabled': self.balance_free,
                     'dynamicPublicFallbackEnabled': self.dynamic_free,
                     'dynamicPublicFallbackLimit': self.dynamic_limit,
+                    'omnimeshEnabled': mesh_bridge.mesh_settings(self.env)['enabled'],
+                    'omnimeshModes': list(mesh_bridge.MESH_MODES),
                     'localInventoryState': inventory[0],
                     'smartTaskRoutingEnabled': self.smart_tasks,
                     'resourceGuardEnabled': self.resource_guard_enabled,
@@ -1028,6 +1031,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200,router.route_status())
             elif method=='GET' and self.path=='/v1/capabilities':
                 self._json(200,router.capabilities)
+            elif method=='GET' and self.path=='/v1/mesh/capabilities':
+                self._json(200,mesh_bridge.mesh_capabilities(router))
             elif method=='GET' and self.path=='/v1/tools':
                 tools = available_tools()
                 if limited:
@@ -1035,7 +1040,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200,{'schema_version':1,'tools':tools})
             elif method=='GET' and self.path=='/v1/models':
                 self._json(200,router.models(free_only,public_only=public_only,local_only=local_only))
-            elif method=='POST' and self.path in ('/v1/chat/completions','/v1/tools/execute'):
+            elif method=='POST' and self.path in ('/v1/chat/completions','/v1/tools/execute','/v1/mesh/execute'):
                 n=self.headers.get('Content-Length','')
                 if self.headers.get('Transfer-Encoding') or not re.fullmatch(r'[0-9]{1,8}',n):
                     raise HTTPProblem(411,'content_length_required')
@@ -1053,6 +1058,17 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError:
                         raise HTTPProblem(400,'invalid_tool_request') from None
                     self._json(200,result)
+                    return
+                if self.path=='/v1/mesh/execute':
+                    # The mesh must never reach a prepaid or unconfirmed route.
+                    if not free_only:
+                        raise HTTPProblem(403,'mesh_requires_free_scope')
+                    # A bounded mesh bundle may use up to three router deadlines.
+                    self.connection.settimeout(45)
+                    try:
+                        self._json(200,mesh_bridge.execute(router,body,public_only=public_only,local_only=local_only))
+                    except mesh_bridge.MeshError as problem:
+                        raise HTTPProblem(problem.status,problem.code) from None
                     return
                 payload,route,stream=router.chat(body,free_only,public_only=public_only,local_only=local_only)
                 opts=body.get('stream_options')
