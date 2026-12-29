@@ -1,3 +1,10 @@
+## 2.5.0 (2026-12-29)
+- Integrate OmniMesh 1.0.0 (vendored, provenance in `omnimesh/VENDORED.md`) as an opt-in parallel planning layer: capability scoring, cascade ordering and chunked fan-out on stage-1 free routes only.
+- New authenticated endpoints `GET /v1/mesh/capabilities` (offline) and `POST /v1/mesh/execute` (free scope required, `dry_run` supported, bounds on parallelism, fan-out, chunk size and prompt length).
+- Every mesh model call is delegated to `UnifiedRouter.chat`, so quota, circuits, resource guard, budget, validation and telemetry stay authoritative; the mesh never receives credentials.
+- Public-only providers enter the mesh only under `X-Route-Hunter-Public-Only: 1` and are marked untrusted, so outbound payloads are scrubbed.
+- 165 vendored OmniMesh tests run in the normal suite (`omnimesh_tests/`).
+
 ## 2.4.1 (2026-12-25)
 - Bounded dynamic public free model fallback for authenticated `auto`/`free` requests carrying the public-only attestation; catalog duplicates and expired catalogs fail closed and the shared provider quota stays authoritative.
 - Dependency bumps: `mcp>=2.3.0,<3`, `piper-tts==1.9.2`, `PyYAML>=6.0.5,<7`.

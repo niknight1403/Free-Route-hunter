@@ -164,3 +164,14 @@ The opt-in startup tool check tests Python syntax (positive/negative), SHA-256, 
 ## 2.4.1 dynamic public free fallback
 
 With `ROUTER_DYNAMIC_FREE_FALLBACK=true`, authenticated `auto`/`free` requests carrying `X-Route-Hunter-Public-Only: 1` can automatically use up to eight additional verified-catalog `:free` OpenRouter models (limit 1–16). They are selected by existing task and health preferences, use the same pinned upstream URL, zero-price constraints, and shared atomic provider quota as the original OpenRouter route. The model catalog must have been fetched within 15 minutes; duplicate/malformed catalogs are rejected, and an exhausted provider quota skips discovery. No expansion for private or local-only requests, no additional accounts or quota multiplication. Explicit model IDs retain existing behavior. Compose and Render blueprint enable public-only fallback by default; direct Python remains opt-in. A key is required; catalog eligibility alone is not proof of actual model inference. `/v1/routes/status` exposes enabled state and cap, not an inference claim.
+
+## 2.5.0 OmniMesh integration
+
+`omnimesh` (vendored 1.0.0, see `omnimesh/VENDORED.md`) adds capability scoring, cascade ordering and chunked fan-out on top of the existing router. It never replaces the router's policy path: every individual model call is delegated back to `UnifiedRouter.chat`, so provider quota, circuit state, resource guard, budget, response validation and telemetry stay owned by Free Route Hunter.
+
+- `GET /v1/mesh/capabilities` (authenticated, offline): engine version, modes, limits and policy. Never probes an upstream provider.
+- `POST /v1/mesh/execute` (authenticated, free scope required): `{"mode": "cascade"|"fan_out_map_reduce", "prompt": "...", "dry_run": false, "capability": null, "max_tokens": 256}`. `dry_run: true` returns only the ranked plan and makes no upstream call.
+- Scope: stage-1 cloud-free routes only. Local Ollama and prepaid routes stay outside the mesh. Public-only providers (Kilo, OVH, Z.AI, Typhoon, Google) enter only with `X-Route-Hunter-Public-Only: 1` and are then marked `untrusted_quarantine`, so OmniMesh scrubs the outbound payload.
+- Credentials never reach the mesh: mesh routes carry no `api_key_env`, and the router injects provider keys inside its own transport.
+- Bounds: `ROUTER_OMNIMESH_MAX_PARALLEL` (1-4, default 2), `ROUTER_OMNIMESH_MAX_FANOUT` (1-4, default 2), `ROUTER_OMNIMESH_CHUNK_CHARS` (200-2000, default 800), prompt at most 20,000 characters, at most three routes per bundle. A fan-out whose chunk count exceeds the limit is rejected with `413 mesh_fanout_too_large`; a local-only request is rejected with `403 mesh_local_scope_unsupported`.
+- Default is off: without `ROUTER_OMNIMESH_ENABLED=true` the endpoint answers `403 mesh_disabled`. The villa tools token cannot execute mesh bundles. Mesh results are orchestration evidence only, not proof of live provider inference.

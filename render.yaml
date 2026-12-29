@@ -105,3 +105,10 @@ services:
         value: "true"
       - key: ROUTER_DYNAMIC_FREE_LIMIT
         value: "8"
+
+      - key: ROUTER_OMNIMESH_ENABLED
+        value: "false"
+      - key: ROUTER_OMNIMESH_MAX_PARALLEL
+        value: "2"
+      - key: ROUTER_OMNIMESH_MAX_FANOUT
+        value: "2"
