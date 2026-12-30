@@ -37,6 +37,7 @@ services:
       ROUTER_KILO_FREE_ACCOUNT_CONFIRMED: "${ROUTER_KILO_FREE_ACCOUNT_CONFIRMED:-false}"
       ROUTER_KILO_ANONYMOUS_FREE: "${ROUTER_KILO_ANONYMOUS_FREE:-false}"
       ROUTER_KILO_PUBLIC_PROMPTS_ONLY: "${ROUTER_KILO_PUBLIC_PROMPTS_ONLY:-false}"
+      ROUTER_GROQ_FREE_ACCOUNT_CONFIRMED: "${ROUTER_GROQ_FREE_ACCOUNT_CONFIRMED:-false}"
       ROUTER_SAMBANOVA_FREE_ACCOUNT_CONFIRMED: "${ROUTER_SAMBANOVA_FREE_ACCOUNT_CONFIRMED:-false}"
       ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED: "${ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED:-false}"
       NVIDIA_API_KEY: "${NVIDIA_API_KEY:-}"
@@ -100,7 +101,7 @@ services:
       start_period: "5s"
 
   open-webui:
-    image: "${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
+    image: "${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.14.3}"
     profiles: [webui]
     depends_on:
       router:

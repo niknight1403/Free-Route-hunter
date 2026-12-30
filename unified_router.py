@@ -52,26 +52,27 @@ TYPE_STAGE = {
 }
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
 ADDITIONAL_FREE = {
+    'groq': ('GROQ_API_KEY', frozenset({'openai/gpt-oss-20b', 'openai/gpt-oss-120b'})),
     'zai': ('ZAI_API_KEY', frozenset({'glm-4.7-flash', 'glm-4.5-flash'})),
     'typhoon': ('TYPHOON_API_KEY', frozenset({'typhoon-v2.5-30b-a3b-instruct', 'typhoon-v2.1-12b-instruct'})),
     'kilo': ('KILO_API_KEY', frozenset({kilo_catalog.MODEL})),
     'nvidia': ('NVIDIA_API_KEY', frozenset({'openai/gpt-oss-120b', 'meta/llama-3.3-70b-instruct', 'qwen/qwen3-coder-480b-a35b-instruct'})),
-    'sambanova': ('SAMBANOVA_API_KEY', frozenset({'gpt-oss-120b', 'Meta-Llama-3.3-70B-Instruct'})),
-    'cloudflare': ('CLOUDFLARE_API_TOKEN', frozenset({'@cf/openai/gpt-oss-20b', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/openai/gpt-oss-120b'})),
+    'sambanova': ('SAMBANOVA_API_KEY', frozenset({'gpt-oss-120b'})),
+    'cloudflare': ('CLOUDFLARE_API_TOKEN', frozenset({'@cf/google/gemma-4-26b-a4b-it'})),
 }
 OVH_FREE_MODELS = frozenset(ovh_catalog.MODEL_DETAILS)
 ENV = re.compile(r'^[A-Z][A-Z0-9_]{0,95}$')
 MAX_BODY = 262_144
 MAX_RESPONSE = 2_000_000
 ALIASES = ('auto', 'free', 'local')
-PUBLIC_ONLY_PROVIDERS = frozenset({'openrouter', 'kilo', 'ovh', 'zai', 'typhoon', 'google', 'omniroute'})
+PUBLIC_ONLY_PROVIDERS = frozenset({'openrouter', 'kilo', 'ovh', 'zai', 'typhoon', 'google', 'omniroute', 'groq', 'cloudflare'})
 CURRENT_FREE_MODELS = {
-    'groq': ('GROQ_API_KEY', frozenset({'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b'})),
-    'google': ('GOOGLE_API_KEY', frozenset({'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'})),
+    'groq': ('GROQ_API_KEY', frozenset({'openai/gpt-oss-20b', 'openai/gpt-oss-120b'})),
+    'google': ('GOOGLE_API_KEY', frozenset({'gemini-3.5-flash-lite', 'gemini-3.8-flash'})),
 }
 OMNIROUTE_FREE_MODELS = frozenset({'aihorde/koboldcpp/Qwen3-8B'})
 QUARANTINED_PROVIDERS = frozenset({
-    'cerebras', 'groq', 'google', 'sambanova', 'cloudflare', 'nvidia', 'zai', 'typhoon',
+    'cerebras', 'google', 'sambanova', 'nvidia', 'zai', 'typhoon',
 })
 
 
@@ -476,12 +477,16 @@ class UnifiedRouter:
         if r['stage'] == 1 and provider not in ('openrouter', 'omniroute') and not (self.confirmed_cloud or anonymous_kilo or anonymous_ovh):
             return False
         if provider in ADDITIONAL_FREE:
-            if self.env.get('ROUTER_' + provider.upper() + '_FREE_ACCOUNT_CONFIRMED') != 'true':
-                return False
-            if provider == 'nvidia' and self.env.get('ROUTER_NVIDIA_DEVELOPMENT_ONLY') != 'true':
-                return False
-            if provider == 'kilo' and self.env.get('ROUTER_KILO_PUBLIC_PROMPTS_ONLY') != 'true':
-                return False
+            if provider == 'kilo' and anonymous_kilo:
+                if self.env.get('ROUTER_KILO_PUBLIC_PROMPTS_ONLY') != 'true':
+                    return False
+            else:
+                if self.env.get('ROUTER_' + provider.upper() + '_FREE_ACCOUNT_CONFIRMED') != 'true':
+                    return False
+                if provider == 'nvidia' and self.env.get('ROUTER_NVIDIA_DEVELOPMENT_ONLY') != 'true':
+                    return False
+                if provider == 'kilo' and self.env.get('ROUTER_KILO_PUBLIC_PROMPTS_ONLY') != 'true':
+                    return False
             if provider == 'cloudflare' and not re.fullmatch(r'[0-9a-fA-F]{32}', self.env.get('CLOUDFLARE_ACCOUNT_ID', '')):
                 return False
         if provider == 'ovh':

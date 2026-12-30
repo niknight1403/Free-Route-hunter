@@ -196,7 +196,8 @@ def test_mesh_cascade_dry_run_plans_without_upstream(tmp_path):
 
 def test_mesh_cascade_executes_through_router_policy(tmp_path):
     calls = []
-    router = make(tmp_path, MESH_ENV, lambda *args: calls.append(args) or (200, REPLY, None))
+    env = {**MESH_ENV, 'ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED': 'false'}
+    router = make(tmp_path, env, lambda *args: calls.append(args) or (200, REPLY, None))
     server, thread = serve(router)
     try:
         code, payload = Client(server).call(

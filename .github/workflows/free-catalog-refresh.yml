@@ -19,7 +19,7 @@ jobs:
       - run: |
           set -o pipefail
           python scripts/catalog_refresh.py --live | tee free-catalog-audit.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6.0.0
         if: always()
         with:
           name: free-catalog-audit

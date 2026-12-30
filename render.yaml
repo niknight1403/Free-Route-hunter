@@ -38,6 +38,11 @@ services:
       - key: ROUTER_OPENROUTER_PUBLIC_PROMPTS_ONLY
         value: "false"
 
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ROUTER_GROQ_FREE_ACCOUNT_CONFIRMED
+        value: "false"
+
       - key: KILO_API_KEY
         sync: false
       - key: SAMBANOVA_API_KEY

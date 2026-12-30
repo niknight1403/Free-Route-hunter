@@ -15,7 +15,7 @@ ENV = {
     'ROUTER_KILO_FREE_ACCOUNT_CONFIRMED': 'true',
     'ROUTER_KILO_PUBLIC_PROMPTS_ONLY': 'true',
     'ROUTER_SAMBANOVA_FREE_ACCOUNT_CONFIRMED': 'true',
-    'ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED': 'true',
+    'GROQ_API_KEY': 'fixture-groq',
     'KILO_API_KEY': 'fixture-kilo',
     'SAMBANOVA_API_KEY': 'fixture-samba',
     'CLOUDFLARE_API_TOKEN': 'fixture-cf',
@@ -38,15 +38,17 @@ def mock_public_model_catalogs(monkeypatch):
                                              for model in ovh_catalog.MODEL_DETAILS})
 
 
-@pytest.mark.parametrize('route,provider,key', [
-    ('kilo-free', 'kilo', 'KILO_API_KEY'),
+@pytest.mark.parametrize('route,provider,key,extra_env', [
+    ('kilo-free', 'kilo', 'KILO_API_KEY', {}),
+    ('cloudflare-gemma4-free', 'cloudflare', 'CLOUDFLARE_API_TOKEN',
+     {'ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED': 'true'}),
 ])
-def test_pinned_routes(tmp_path, route, provider, key):
+def test_pinned_routes(tmp_path, route, provider, key, extra_env):
     calls = []
     def upstream(url, body, token, timeout):
         calls.append((url, body, token))
         return 200, REPLY, None
-    r = make(tmp_path, ENV, upstream)
+    r = make(tmp_path, {**ENV, **extra_env}, upstream)
     _, evidence, _ = r.chat({**PAYLOAD, 'model': route, 'base_url': 'https://invalid.example'}, free_only=True, public_only=True)
     suffix = '/' + ENV['CLOUDFLARE_ACCOUNT_ID'] + '/ai/v1' if provider == 'cloudflare' else ''
     assert calls[0][0] == BASES[provider] + suffix + '/chat/completions'
@@ -57,18 +59,38 @@ def test_pinned_routes(tmp_path, route, provider, key):
     if provider == 'kilo':
         assert calls[0][1]['provider'] == {'only': ['upstage'], 'data_collection': 'deny',
             'zdr': True, 'allow_fallbacks': False, 'max_price': {'prompt': 0, 'completion': 0}}
+    if provider == 'cloudflare':
+        assert calls[0][1]['model'] == '@cf/google/gemma-4-26b-a4b-it'
+        assert calls[0][1]['options'] == {'rejectIfBusy': True}
 
 
 @pytest.mark.parametrize('flag', ['ROUTER_KILO_PUBLIC_PROMPTS_ONLY', 'ROUTER_KILO_FREE_ACCOUNT_CONFIRMED',
                                   'ROUTER_SAMBANOVA_FREE_ACCOUNT_CONFIRMED', 'ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED',
+                                  'ROUTER_GROQ_FREE_ACCOUNT_CONFIRMED',
                                   'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED', 'CLOUDFLARE_ACCOUNT_ID'])
 def test_opt_in_required(tmp_path, flag):
     r = make(tmp_path, {**ENV, flag: 'false'}, lambda *_: pytest.fail('unexpected upstream'))
-    provider = 'kilo' if 'KILO' in flag else 'sambanova' if 'SAMBANOVA' in flag else 'cloudflare'
+    provider = ('kilo' if 'KILO' in flag else 'sambanova' if 'SAMBANOVA' in flag else
+                'groq' if 'GROQ' in flag else 'cloudflare')
     if flag == 'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':
         assert not any(r._configured(row) for row in r.routes.values() if row['stage'] == 1)
     else:
         assert not any(r._configured(row) for row in r.routes.values() if row['provider'] == provider)
+
+
+def test_groq_requires_confirmed_free_tier_and_public_scope(tmp_path):
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    env = {**ENV, 'ROUTER_GROQ_FREE_ACCOUNT_CONFIRMED': 'true'}
+    r = make(tmp_path, env, upstream)
+    with pytest.raises(HTTPProblem) as denied:
+        r.chat({**PAYLOAD, 'model': 'groq-free'}, free_only=True)
+    assert denied.value.status == 403 and not calls
+    assert r.chat({**PAYLOAD, 'model': 'groq-free'}, free_only=True, public_only=True)[1]['provider'] == 'groq'
+    assert calls[0][0] == BASES['groq'] + '/chat/completions'
+    assert calls[0][1]['model'] == 'openai/gpt-oss-20b' and calls[0][2] == ENV['GROQ_API_KEY']
 
 
 def test_shared_cooldown_and_cross_provider_fallback(tmp_path):
@@ -112,13 +134,22 @@ def test_anonymous_kilo_never_sends_credentials(tmp_path):
     assert not r3._configured(r3.routes['kilo-free'])
 
 
-def test_cloudflare_reject_if_busy(tmp_path):
+def test_cloudflare_exact_free_model_requires_account_gate(tmp_path):
     calls = []
     r = make(tmp_path, ENV, lambda *args: calls.append(args) or (200, REPLY, None))
-    assert not r._configured(r.routes['cloudflare-oss-free'])
+    assert not r._configured(r.routes['cloudflare-gemma4-free'])
     with pytest.raises(HTTPProblem, match='no_eligible_route'):
-        r.chat({**PAYLOAD, 'model': 'cloudflare-oss-free'}, free_only=True, public_only=True)
+        r.chat({**PAYLOAD, 'model': 'cloudflare-gemma4-free'}, free_only=True, public_only=True)
     assert calls == []
+    enabled = make(tmp_path, {**ENV, 'ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED': 'true'},
+                   lambda *args: calls.append(args) or (200, REPLY, None))
+    assert enabled._configured(enabled.routes['cloudflare-gemma4-free'])
+    with pytest.raises(HTTPProblem) as denied:
+        enabled.chat({**PAYLOAD, 'model': 'cloudflare-gemma4-free'}, free_only=True)
+    assert denied.value.status == 403 and not calls
+    assert enabled.chat({**PAYLOAD, 'model': 'cloudflare-gemma4-free'}, free_only=True,
+                        public_only=True)[1]['provider'] == 'cloudflare'
+    assert calls[0][0].endswith('/' + ENV['CLOUDFLARE_ACCOUNT_ID'] + '/ai/v1/chat/completions')
 
 
 def test_acceptance_rejects_paid_or_tools_only_selection():
@@ -156,10 +187,38 @@ def test_local_first_preserves_cloud_quota(tmp_path):
     assert calls == ['http://127.0.0.1:11434/v1/chat/completions']
 
 
-def test_cloudflare_120b_shares_provider_quota(tmp_path):
+def test_cloudflare_route_catalog_has_only_confirmed_gemma_model(tmp_path):
     r = make(tmp_path, ENV, lambda *_: (200, REPLY, None))
-    assert r._free_quota(r.routes['cloudflare-oss120-free']) == r._free_quota(r.routes['cloudflare-oss-free'])
-    assert not r._configured(r.routes['cloudflare-oss120-free'])
+    cloudflare = [route for route in r.routes.values() if route['provider'] == 'cloudflare']
+    assert [route['id'] for route in cloudflare] == ['cloudflare-gemma4-free']
+    assert cloudflare[0]['model'] == '@cf/google/gemma-4-26b-a4b-it'
+    assert r._free_quota(cloudflare[0]) == ('provider:cloudflare', 5, 30)
+    assert not r._configured(cloudflare[0])
+
+
+def test_groq_and_cloudflare_fallback_work_in_both_directions(tmp_path):
+    routes = CONFIG['unified_proxy']['routes']
+    by_provider = {row['provider']: row for row in routes if row['provider'] in ('groq', 'cloudflare')}
+    env = {'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED': 'true',
+           'ROUTER_GROQ_FREE_ACCOUNT_CONFIRMED': 'true', 'GROQ_API_KEY': 'fixture-groq',
+           'ROUTER_CLOUDFLARE_FREE_ACCOUNT_CONFIRMED': 'true',
+           'CLOUDFLARE_API_TOKEN': 'fixture-cf', 'CLOUDFLARE_ACCOUNT_ID': 'a' * 32}
+    for first, second in (('groq', 'cloudflare'), ('cloudflare', 'groq')):
+        calls = []
+        def upstream(url, body, token, timeout):
+            calls.append((url, token))
+            if url.startswith(BASES[first]):
+                return 429, None, '60'
+            return 200, REPLY, None
+        cfg = copy.deepcopy(CONFIG)
+        cfg['unified_proxy']['routes'] = [copy.deepcopy(by_provider[first]), copy.deepcopy(by_provider[second])]
+        case_dir = tmp_path / first
+        case_dir.mkdir()
+        r = make(case_dir, env, upstream, cfg)
+        assert r.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == second
+        assert len(calls) == 2
+        assert calls[0][0].startswith(BASES[first])
+        assert calls[1][0].startswith(BASES[second])
 
 
 @pytest.mark.parametrize('status', [401, 402])
@@ -450,11 +509,13 @@ def test_http_public_attestation_cannot_be_set_in_payload(tmp_path):
 
 def test_anonymous_kilo_independent_opt_in_does_not_unlock_others(tmp_path):
     env = {**ENV, 'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED': 'false',
+           'ROUTER_KILO_FREE_ACCOUNT_CONFIRMED': 'false',
+           'ROUTER_KILO_PUBLIC_PROMPTS_ONLY': 'true',
            'ROUTER_KILO_ANONYMOUS_FREE': 'true'}
     r = make(tmp_path, env, lambda *_: pytest.fail('unexpected upstream'))
     assert [row['provider'] for row in r.routes.values() if row['stage'] == 1 and r._configured(row)] == ['kilo']
-    for flag in ('ROUTER_KILO_FREE_ACCOUNT_CONFIRMED', 'ROUTER_KILO_PUBLIC_PROMPTS_ONLY',
-                 'ROUTER_KILO_ANONYMOUS_FREE'):
+    assert r._configured(r.routes['kilo-free'])
+    for flag in ('ROUTER_KILO_PUBLIC_PROMPTS_ONLY', 'ROUTER_KILO_ANONYMOUS_FREE'):
         disabled = make(tmp_path, {**env, flag: 'false'}, lambda *_: pytest.fail('unexpected upstream'))
         assert not disabled._configured(disabled.routes['kilo-free'])
 
@@ -521,7 +582,6 @@ def test_trial_quarantine_and_optional_local_models(tmp_path):
 @pytest.mark.parametrize('route,provider,model',[
     ('groq-free','groq','openai/gpt-oss-20b'),
     ('groq-oss120-free','groq','openai/gpt-oss-120b'),
-    ('groq-qwen38-free','groq','qwen/qwen3.8-27b'),
     ('google-free','google','gemini-3.5-flash-lite'),
     ('google-flash38-free','google','gemini-3.8-flash')])
 def test_current_models_and_google_public_policy(tmp_path,route,provider,model):
@@ -536,12 +596,14 @@ def test_current_models_and_google_public_policy(tmp_path,route,provider,model):
     assert not r._configured(r.routes[route]) and not calls
     assert r.routes[route]['model'] == model
 
-def test_obsolete_groq_model_never_dispatches(tmp_path):
+def test_obsolete_or_preview_groq_models_are_rejected(tmp_path):
     cfg=copy.deepcopy(CONFIG)
-    next(r for r in cfg['unified_proxy']['routes'] if r['id']=='groq-free')['model']='llama-3.1-8b-instant'
-    r=make(tmp_path,{'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':'true','GROQ_API_KEY':'fixture'},
-           lambda *_:pytest.fail('retired route dispatched'),cfg)
-    assert not r._configured(r.routes['groq-free'])
+    for model in ('llama-3.1-8b-instant', 'qwen/qwen3.8-27b'):
+        next(r for r in cfg['unified_proxy']['routes'] if r['id']=='groq-free')['model']=model
+        with pytest.raises(ValueError, match='not allowlisted'):
+            make(tmp_path, {'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':'true',
+                            'ROUTER_GROQ_FREE_ACCOUNT_CONFIRMED':'true', 'GROQ_API_KEY':'fixture'},
+                 lambda *_:pytest.fail('unverified route dispatched'),cfg)
 
 def test_quota_balancing_spreads_provider_groups(tmp_path):
     env={**ENV,'ROUTER_BALANCE_FREE_QUOTA':'true','ROUTER_OVH_ANONYMOUS_TEST_ONLY':'true'}
