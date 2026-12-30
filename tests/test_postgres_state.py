@@ -99,7 +99,11 @@ def test_postgres_budget_and_catalog_in_dedicated_schema(postgres):
 
         config = json.loads((Path(__file__).resolve().parents[1] / "routes.json").read_text())
         config = _resolve_env_placeholders(config)
-        env = {"ROUTER_STATE_DATABASE_URL": isolated, "OPENROUTER_API_KEY": "unit-fixture"}
+        env = {
+            "ROUTER_STATE_DATABASE_URL": isolated,
+            "OPENROUTER_API_KEY": "unit-fixture",
+            "ROUTER_OPENROUTER_FREE_CONFIRMED": "true",
+        }
         calls = []
         def transport(url, *_):
             calls.append(url)
