@@ -2,9 +2,16 @@ name: Real LiteLLM local runtime smoke
 on:
   pull_request:
     paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'requirements*.txt'
+      - 'route_hunter_runner.py'
       - 'unified_router.py'
-      - 'plugins/task_router.py'
-      - 'plugins/resource_guard.py'
+      - 'circuit_store.py'
+      - 'quota_store.py'
+      - 'state_db.py'
+      - 'omnimesh/**'
+      - 'plugins/**'
       - 'compose*.yaml'
       - 'config/litellm_config.yaml'
       - 'config/compose.cpu-smoke.yaml'
@@ -26,6 +33,10 @@ jobs:
         with:
           persist-credentials: false
       - run: docker compose config --quiet
+      - name: Validate OmniRoute Compose overlay
+        env:
+          OMNIROUTE_API_KEY: "ci-omniroute-fixture-key-not-for-production"
+        run: docker compose -f compose.yaml -f compose.omniroute.yaml config --quiet
       - run: docker compose up -d --build
       - name: Fetch and warm actual small local model
         run: |

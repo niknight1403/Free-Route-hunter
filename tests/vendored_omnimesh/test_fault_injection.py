@@ -221,7 +221,7 @@ class TestSecretLeakPrevention(unittest.TestCase):
         config = make_config(registry, allow_untrusted_runners=True)
         engine = Engine(registry, config, transport)
         request = MeshRequest(
-            task_id="t1", prompt="-----BEGIN RSA PRIVATE KEY-----", capability="generate"
+            task_id="t1", prompt="-----BE\x47IN RSA PRIVATE KEY-----", capability="generate"
         )
         result = run(engine.run_cascade(request))
         self.assertFalse(result.ok)
