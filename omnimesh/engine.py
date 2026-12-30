@@ -165,12 +165,13 @@ class Engine:
             self._semaphores[route.id] = semaphore
         return semaphore
 
-    def _blocked_map(self) -> dict[str, str]:
+    def _blocked_map(self, capability: str | None = None) -> dict[str, str]:
         blocked: dict[str, str] = {}
         now = self.clock.now()
         for route in self.registry:
             try:
                 self.config.assert_route_allowed(route)
+                self.config.assert_capability_allowed(route, capability)
             except PolicyError as exc:
                 blocked[route.id] = str(exc)
                 continue
@@ -190,9 +191,10 @@ class Engine:
         trusted_only: bool = False,
         capability: str | None = None,
     ) -> list[tuple[Route, Any]]:
-        routes = self.registry.select(capability if capability is not None else request.capability)
-        blocked = self._blocked_map()
-        required = (request.capability,) if request.capability else ()
+        effective_capability = capability if capability is not None else request.capability
+        routes = self.registry.select(effective_capability)
+        blocked = self._blocked_map(effective_capability)
+        required = (effective_capability,) if effective_capability else ()
         return rank_routes(
             list(routes),
             self.telemetry.stats,
@@ -349,17 +351,28 @@ class Engine:
         route: Route,
         request: MeshRequest,
         attempts: list[Attempt],
+        *,
+        capability: str | None = None,
     ) -> MeshResponse:
         async with self._global, self._semaphore(route):
-            return await self._call_locked(route, request, attempts)
+            return await self._call_locked(route, request, attempts, capability=capability)
 
     async def _call_locked(
         self,
         route: Route,
         request: MeshRequest,
         attempts: list[Attempt],
+        *,
+        capability: str | None = None,
     ) -> MeshResponse:
         now = self.clock.now()
+        effective_capability = capability if capability is not None else request.capability
+        try:
+            self.config.assert_route_allowed(route)
+            self.config.assert_capability_allowed(route, effective_capability)
+        except PolicyError as exc:
+            attempts.append(Attempt(route.id, None, False, str(exc), 0.0, 0, route.trust_level))
+            raise RouteFailure(str(exc), permanent=True) from exc
         if not self.breaker.allow(route.id, now):
             raise RouteFailure(f"breaker_{self.breaker.state(route.id, now).value}", permanent=True)
 
@@ -871,14 +884,16 @@ class Engine:
         task_id: str,
     ) -> dict[str, Any]:
         tool = str(call.get("tool", ""))
-        read_only = bool(call.get("read_only", True))
         result: dict[str, Any] = {"key": key, "tool": tool, "ok": False, "route_id": None}
         for route, score in ranked:
             if score.blocked:
                 continue
-            if route.allowed_tools and tool not in route.allowed_tools:
+            if not route.allowed_tools or tool not in route.allowed_tools:
                 continue
-            if not route.is_trusted and not read_only:
+            tool_capability = "tool" if tool in route.read_only_tools else "tool_write"
+            try:
+                self.config.assert_capability_allowed(route, tool_capability)
+            except PolicyError:
                 result["error"] = "untrusted_route_requires_read_only"
                 continue
             tool_request = MeshRequest(
@@ -887,7 +902,9 @@ class Engine:
                 payload={"tool": tool, "arguments": call.get("arguments", {})},
             )
             try:
-                response = await self._call(route, tool_request, attempts)
+                response = await self._call(
+                    route, tool_request, attempts, capability=tool_capability
+                )
             except RouteFailure as failure:
                 result["error"] = failure.error
                 continue

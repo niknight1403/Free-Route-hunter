@@ -143,6 +143,7 @@ class TestRegistryWithStdio(unittest.TestCase):
                 transport="stdio",
                 command=[sys.executable, "-c", "pass"],
                 capabilities=["tool"],
+                allowed_tools=["echo"],
             ),
         )
         self.assertEqual(len(registry), 2)

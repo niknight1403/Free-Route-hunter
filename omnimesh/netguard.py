@@ -45,20 +45,13 @@ def is_public_ip(value: str) -> bool:
         return False
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         address = address.ipv4_mapped
-    return not (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_reserved
-        or address.is_unspecified
-    )
+    return address.is_global
 
 
 def _host_allowed(host: str, allowed_hosts: Iterable[str]) -> bool:
-    allowlist = [entry.lower() for entry in allowed_hosts]
+    allowlist = [entry.strip().lower().rstrip(".") for entry in allowed_hosts if entry.strip()]
     if not allowlist:
-        return True
+        return False
     hostname = host.lower().rstrip(".")
     for entry in allowlist:
         if entry == hostname:

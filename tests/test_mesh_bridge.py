@@ -306,3 +306,46 @@ def test_mesh_route_status_reports_integration_state(tmp_path):
     assert status['omnimeshModes'] == ['cascade', 'fan_out_map_reduce']
     raw = json.dumps(status)
     assert 'fixture-samba-secret' not in raw
+
+
+def test_mesh_uses_provider_diversity_and_pinned_omniroute_as_free_fallback(tmp_path):
+    env = {
+        **MESH_ENV,
+        'ROUTER_OMNIROUTE_ENABLED': 'true',
+        'ROUTER_OMNIROUTE_FREE_CONFIRMED': 'true',
+        'OMNIROUTE_API_KEY': 'fixture-omniroute-secret',
+    }
+    calls = []
+
+    def quota_then_omniroute(url, body, token, timeout, extra_headers=None):
+        calls.append((url, body.get('model'), token))
+        if url.startswith('http://127.0.0.1:20128/v1/'):
+            return 200, REPLY, None
+        return 429, {'error': {'message': 'fixture quota exhausted'}}, '1'
+
+    router = make(tmp_path, env, quota_then_omniroute)
+    registry, endpoints = mesh_bridge.mesh_routes(router, public_only=True, task='general')
+    route_ids = registry.ids()
+    providers = [router.routes[route_id]['provider'] for route_id in route_ids]
+
+    assert len(route_ids) == mesh_bridge.MESH_MAX_ROUTES
+    assert providers[0] != providers[1]
+    assert route_ids[-1] == mesh_bridge.OMNIROUTE_PINNED_FREE_ROUTE_ID
+    assert registry[route_ids[-1]].model == 'aihorde/koboldcpp/Qwen3-8B'
+    assert endpoints[registry[route_ids[-1]].endpoint_env].startswith(
+        mesh_bridge.OMNIROUTE_MESH_SENTINEL_BASE
+    )
+    assert 'fixture-omniroute-secret' not in json.dumps(endpoints)
+
+    result = mesh_bridge.execute(
+        router,
+        {'mode': 'cascade', 'prompt': 'public fallback fixture', 'max_tokens': 32},
+        public_only=True,
+        local_only=False,
+    )
+    assert result['result']['ok'] is True
+    assert result['result']['route_ids'] == [mesh_bridge.OMNIROUTE_PINNED_FREE_ROUTE_ID]
+    assert len(calls) == mesh_bridge.MESH_MAX_ROUTES
+    assert calls[-1][0] == router.omniroute + '/chat/completions'
+    assert calls[-1][1] == 'aihorde/koboldcpp/Qwen3-8B'
+    assert calls[-1][2] == 'fixture-omniroute-secret'

@@ -34,13 +34,14 @@ class Route:
     max_concurrency: int = 1
     timeout_ms: int = 60_000
     cost_tier: str = "free"
-    trust_level: str = "trusted"
+    trust_level: str = "untrusted_quarantine"
     priority: int = 100
     model: str | None = None
     api_key_env: str | None = None
     transport: str | None = None
     command: tuple[str, ...] = ()
     allowed_tools: tuple[str, ...] = ()
+    read_only_tools: tuple[str, ...] = ()
     notes: str | None = None
 
     @property
@@ -49,7 +50,7 @@ class Route:
 
     @property
     def is_quarantined_trust(self) -> bool:
-        return self.trust_level == "untrusted_quarantine"
+        return not self.is_trusted
 
     def supports(self, capability: str | None) -> bool:
         if capability is None:

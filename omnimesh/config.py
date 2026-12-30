@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .errors import PolicyError
-from .models import Route
+from .models import TRUST_LEVELS, Route
 
 TRUTHY = {"1", "true", "yes", "on", "ja"}
 
@@ -33,7 +33,8 @@ def _int(env: Mapping[str, str], name: str, default: int) -> int:
 class MeshConfig:
     """Sicherheits- und Ausfuehrungsgrenzen.
 
-    Default-Deny: untrusted Runner sind aus, private Netze sind zu, Klartext-HTTP ist aus.
+    Default-Deny: untrusted Runner sind aus, private Netze und lokale Endpoints sind
+    gesperrt, Klartext-HTTP ist aus und HTTP-Ziele brauchen eine Host-Allowlist.
     """
 
     allow_untrusted_runners: bool = False
@@ -48,7 +49,7 @@ class MeshConfig:
     allowed_hosts: tuple[str, ...] = ()
     max_retries: int = 1
     retry_backoff_ms: int = 50
-    allow_local_endpoints: bool = True
+    allow_local_endpoints: bool = False
     allow_missing_endpoints: bool = False
     max_chunk_chars: int = 2_000
     chunk_overlap_chars: int = 80
@@ -75,7 +76,7 @@ class MeshConfig:
             allowed_hosts=hosts,
             max_retries=_int(source, "OMNIMESH_MAX_RETRIES", 1),
             retry_backoff_ms=_int(source, "OMNIMESH_RETRY_BACKOFF_MS", 50),
-            allow_local_endpoints=_flag(source, "OMNIMESH_ALLOW_LOCAL_ENDPOINTS", True),
+            allow_local_endpoints=_flag(source, "OMNIMESH_ALLOW_LOCAL_ENDPOINTS", False),
             allow_missing_endpoints=_flag(source, "OMNIMESH_ALLOW_MISSING_ENDPOINTS", False),
             max_chunk_chars=_int(source, "OMNIMESH_CHUNK_CHARS", 2_000),
             chunk_overlap_chars=_int(source, "OMNIMESH_CHUNK_OVERLAP", 80),
@@ -94,6 +95,10 @@ class MeshConfig:
 
     def assert_route_allowed(self, route: Route) -> None:
         """Zentrale Trust-Gate-Pruefung, Default-Deny."""
+        if route.trust_level not in TRUST_LEVELS:
+            raise PolicyError(
+                f"Route '{route.id}' has an unknown trust_level; route is denied."
+            )
         if self.quarantine_all:
             raise PolicyError(
                 f"Globaler Kill-Switch MESH_QUARANTINE_ALL aktiv, Route '{route.id}' gesperrt."

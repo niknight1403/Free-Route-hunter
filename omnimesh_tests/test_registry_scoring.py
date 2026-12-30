@@ -105,7 +105,7 @@ class TestRegistryValidation(unittest.TestCase):
     def test_capability_selection(self) -> None:
         registry = make_registry(
             make_route("gen", capabilities=["generate"]),
-            make_route("tool", kind="tool_runner", capabilities=["tool"]),
+            make_route("tool", kind="tool_runner", capabilities=["tool"], allowed_tools=["lint"]),
         )
         self.assertEqual([route.id for route in registry.select("tool")], ["tool"])
         self.assertEqual(len(registry.select(None)), 2)

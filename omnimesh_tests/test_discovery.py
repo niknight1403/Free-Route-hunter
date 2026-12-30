@@ -35,7 +35,8 @@ class DiscoveryTests(unittest.TestCase):
             "mistral": [ScriptedReply(body=[{"id": "mistral-model", "capabilities": {"completion_chat": True}}])],
             "ollama": [ScriptedReply(body={"models": [stored("local:latest"), stored("remote:cloud")]})],
         })
-        report = asyncio.run(discover_providers({"GROQ_API_KEY": "marker-groq",
+        report = asyncio.run(discover_providers({"OMNIMESH_ALLOW_LOCAL_ENDPOINTS": "true",
+                                                 "GROQ_API_KEY": "marker-groq",
                                                  "CEREBRAS_API_KEY": "marker-cerebras",
                                                  "MISTRAL_API_KEY": "marker-mistral"}, transport=transport))
         rows = {p["provider"]: p for p in report["providers"]}
@@ -62,7 +63,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(report["providers"][0]["status"], "catalog_unavailable")
 
     def test_credit_routes_are_opt_in(self):
-        route = Route("paid", "llm_api", cost_tier="credits")
+        route = Route("paid", "llm_api", cost_tier="credits", trust_level="trusted")
         with self.assertRaises(PolicyError):
             MeshConfig.from_env({}).assert_route_allowed(route)
         MeshConfig.from_env({"ALLOW_CREDIT_ROUTES": "true"}).assert_route_allowed(route)
@@ -99,7 +100,9 @@ class DiscoveryTests(unittest.TestCase):
         thread.start()
         try:
             env = {"OMNIMESH_OLLAMA_URL": f"http://127.0.0.1:{server.server_port}",
-                   "OMNIMESH_DISCOVERY_LOCAL_MODELS": "local:latest"}
+                   "OMNIMESH_DISCOVERY_LOCAL_MODELS": "local:latest",
+                   "OMNIMESH_ALLOW_LOCAL_ENDPOINTS": "true",
+                   "OMNIMESH_ALLOWED_HOSTS": "127.0.0.1"}
             config = MeshConfig.from_env(env)
             report = asyncio.run(discover_providers(env, local_only=True))
             registry = add_local_routes(RouteRegistry([]), report, config)
@@ -145,7 +148,9 @@ class GatewayClientTests(unittest.TestCase):
         thread.start()
         try:
             env = {"OMNIMESH_GATEWAY_URL": f"http://127.0.0.1:{server.server_port}",
-                   "OMNIMESH_GATEWAY_TOKEN": token}
+                   "OMNIMESH_GATEWAY_TOKEN": token,
+                   "OMNIMESH_ALLOW_LOCAL_ENDPOINTS": "true",
+                   "OMNIMESH_ALLOWED_HOSTS": "127.0.0.1"}
             payload = {"mode": "cascade", "prompt": "Hello"}
             status, result = asyncio.run(call_gateway("run", payload, env))
             self.assertEqual(status, 200)

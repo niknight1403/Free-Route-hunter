@@ -1,13 +1,20 @@
 # Vendored OmniMesh
 
-Dieses Paket ist unverändert übernommen aus `niknight1403/omnimesh-python`
-(Version 1.0.0, Commit `c043ecae7b8953e835b7359d3a968eee39dcd075`, Stand 2026-12-19).
+Dieses Paket basiert auf `niknight1403/omnimesh-python` Version 1.0.0, Commit
+`7f4c2de37f1eed1874eb1b6a3ec87c40cfae4cb0` (30.12.2026). Die Sicherheitskorrekturen aus
+`config.py`, `models.py`, `netguard.py`, `registry.py`, `routes.schema.json` und
+`routes.example.json` sind synchronisiert. Die Quelltests liegen unter
+`tests/vendored_omnimesh/`.
 
 - Quelle: https://github.com/niknight1403/omnimesh-python
-- Übernommene Dateien: `omnimesh/*.py`, `omnimesh/routes.schema.json`, `omnimesh/routes.example.json`
+- FRH-spezifische Abweichung in `engine.py`: zusätzliches, begrenztes `Retry-After`-Parsing
+  für HTTP-Datumswerte bleibt erhalten.
+- FRH-spezifische Abweichung in `cli.py`: synthetische Secret-Testmarker bleiben in
+  zusammengesetzten Strings, damit Secret-Scanner keine echten Schlüsselmarker im Quelltext
+  melden.
 - Im Quellrepo liegt keine Lizenzdatei; die Übernahme erfolgt innerhalb derselben Organisation.
-- Die Testsuite des Quellrepos (165 Tests) liegt hier unter `tests/vendored_omnimesh/`.
 
-Die Free-Route-Hunter-Integration sitzt ausschließlich in `plugins/mesh_bridge.py` und den
-Endpunkten `/v1/mesh/capabilities` und `/v1/mesh/execute`. Änderungen am vendorten Code
-sollten zuerst im Quellrepo passieren.
+Die FRH-Anbindung läuft über `plugins/mesh_bridge.py` und die Endpunkte
+`/v1/mesh/capabilities` sowie `/v1/mesh/execute`. Jeder Mesh-Aufruf wird an
+`UnifiedRouter.chat` zurückgegeben; FRH behält dadurch Quoten-, Provider-, Budget- und
+Sicherheitskontrolle. Änderungen am OmniMesh-Kern sollten zuerst im Quellrepo erfolgen.

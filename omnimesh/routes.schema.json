@@ -64,6 +64,12 @@
           "uniqueItems": true,
           "items": { "type": "string", "minLength": 1 }
         },
+        "read_only_tools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Explizite serverseitige Read-only-Klassifizierung; nicht aufgefuehrte erlaubte Tools gelten als schreibend."
+        },
         "notes": { "type": "string", "maxLength": 280 }
       },
       "allOf": [
@@ -83,6 +89,16 @@
             "required": ["kind", "transport"]
           },
           "then": { "required": ["command"] }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "enum": ["mcp_stdio_or_http", "tool_runner"] } },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["allowed_tools"],
+            "properties": { "allowed_tools": { "minItems": 1 } }
+          }
         }
       ]
     }

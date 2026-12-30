@@ -321,12 +321,13 @@ class TestToolMesh(unittest.TestCase):
                 "gpu",
                 kind="gpu_worker",
                 capabilities=["tool"],
+                allowed_tools=["lint"],
                 trust_level="untrusted_quarantine",
             )
         )
         config = make_config(registry, allow_untrusted_runners=True)
         engine = Engine(registry, config, ScriptedTransport({}))
-        result = run(engine.run_tool_mesh([{"tool": "lint", "arguments": {}, "read_only": False}]))
+        result = run(engine.run_tool_mesh([{"tool": "lint", "arguments": {}, "read_only": True}]))
         self.assertFalse(result.ok)
         self.assertEqual(
             result.data["results"][0]["error"], "untrusted_route_requires_read_only"
@@ -368,6 +369,7 @@ class TestToolMeshConcurrency(unittest.TestCase):
                 "tools",
                 kind="tool_runner",
                 capabilities=["tool"],
+                allowed_tools=["lint", "test"],
                 max_concurrency=2,
             )
         )

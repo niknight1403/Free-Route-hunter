@@ -173,6 +173,22 @@ läuft die normale Free-Failoverkette weiter; bei einer unklaren oder ausdrückl
 nicht wiederholbaren Providerantwort wird dieselbe Anfrage nicht blind erneut
 abgeschickt.
 
+## Optionales OmniMesh-Fallback
+
+OmniMesh ist als bounded Fallback-Orchestrierung auf der FRH-Router-Policy
+aufgesetzt. Aktiviere sie mit `ROUTER_OMNIMESH_ENABLED=true` und sende für die
+Ausführung `X-Route-Hunter-Free-Only: 1`. Das Mesh nimmt nur konfigurierte
+Stage-1-Free-Routen auf; lokale und Prepaid-Routen bleiben ausgeschlossen.
+Öffentliche Anbieter erfordern weiterhin `X-Route-Hunter-Public-Only: 1`.
+
+Die Auswahl ist auf drei Routen begrenzt und bevorzugt voneinander unabhängige
+Provider, bevor sie zusätzliche Modelle desselben Providers nimmt. Die gepinnte
+`omniroute-aihorde-qwen3-8b-free`-Route kann nur nach den separaten OmniRoute-
+Enable-/Free-Confirmation-Gates und mit Public-Only-Scope in diese Auswahl
+gelangen. Jeder einzelne Mesh-Aufruf wird wieder an `UnifiedRouter.chat`
+übergeben; Quoten, Provider-Circuits und geheime Provider-Keys bleiben damit
+unter FRH-Kontrolle und werden nicht an OmniMesh weitergereicht.
+
 ## Weitere kostenlose Routen und Werkzeuge
 
 **Kilo** ist auf `upstage/solar-mini-4-5-free` festgelegt. Der [offizielle

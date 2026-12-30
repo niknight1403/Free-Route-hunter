@@ -14,7 +14,9 @@ PUBLIC = "93.184.216.34"
 class TestNetGuard(unittest.TestCase):
     def test_public_https_is_allowed(self) -> None:
         target = assert_safe_url(
-            "https://api.example.com/v1/chat?x=1", resolver=lambda host, port: [PUBLIC]
+            "https://api.example.com/v1/chat?x=1",
+            allowed_hosts=("api.example.com",),
+            resolver=lambda host, port: [PUBLIC],
         )
         self.assertEqual(target.host, "api.example.com")
         self.assertEqual(target.port, 443)
@@ -28,6 +30,7 @@ class TestNetGuard(unittest.TestCase):
     def test_plain_http_allowed_when_tls_not_required(self) -> None:
         target = assert_safe_url(
             "http://api.example.com/x",
+            allowed_hosts=("api.example.com",),
             require_tls=False,
             resolver=lambda host, port: [PUBLIC],
         )

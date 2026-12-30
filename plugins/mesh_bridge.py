@@ -21,6 +21,8 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from dataclasses import replace
+from urllib.parse import urlsplit
 
 from omnimesh import Engine, MeshConfig, MeshRequest, Route, RouteRegistry
 from omnimesh import __version__ as OMNIMESH_VERSION
@@ -36,6 +38,8 @@ MAX_PROMPT_CHARS = 20_000
 # inside the request timeout even when every provider times out.
 MESH_MAX_ROUTES = 3
 MESH_SCHEMA_VERSION = 1
+OMNIROUTE_PINNED_FREE_ROUTE_ID = 'omniroute-aihorde-qwen3-8b-free'
+OMNIROUTE_MESH_SENTINEL_BASE = 'https://omniroute.mesh.invalid/v1'
 
 
 class MeshError(Exception):
@@ -100,6 +104,35 @@ def _endpoint_env(route_id):
     return 'MESH_ENDPOINT_' + route_id.upper().replace('-', '_').replace('.', '_').replace(':', '_')
 
 
+def _select_fallback_rows(rows):
+    """Keep one route per independent provider before adding same-provider backups."""
+    ranked = sorted(rows, key=lambda item: (item[0].priority, item[0].id))
+    pinned = next(
+        (item for item in ranked if item[0].id == OMNIROUTE_PINNED_FREE_ROUTE_ID), None
+    )
+    pool = [item for item in ranked if item is not pinned]
+    slots = MESH_MAX_ROUTES - (1 if pinned is not None else 0)
+    chosen = []
+    seen_providers = set()
+    for item in pool:
+        provider = item[1]
+        if provider in seen_providers:
+            continue
+        chosen.append(item)
+        seen_providers.add(provider)
+        if len(chosen) == slots:
+            break
+    if len(chosen) < slots:
+        for item in pool:
+            if item not in chosen:
+                chosen.append(item)
+                if len(chosen) == slots:
+                    break
+    if pinned is not None:
+        chosen.append(pinned)
+    return [replace(route, priority=index) for index, (route, _provider) in enumerate(chosen)]
+
+
 def mesh_routes(router, *, public_only, task):
     """Build the mesh registry from the router's own eligible stage-1 routes."""
     bases, public_only_providers = _router_constants()
@@ -111,18 +144,24 @@ def mesh_routes(router, *, public_only, task):
         public_provider = row['provider'] in public_only_providers
         if public_provider and not public_only:
             continue
-        if not bases.get(row['provider']):
+        # The local gateway base is configured and validated by UnifiedRouter. The mesh
+        # uses a non-routable HTTPS sentinel because RouterTransport always re-enters that
+        # router; OmniMesh must never connect to the gateway directly.
+        base = (OMNIROUTE_MESH_SENTINEL_BASE if row['provider'] == 'omniroute'
+                else bases.get(row['provider']))
+        if not base:
             continue
         if not router._configured(row) or not router._available(row):
             continue
         endpoint_env = _endpoint_env(row['id'])
-        endpoints[endpoint_env] = bases[row['provider']] + '/chat/completions'
-        capabilities = tuple(name for name in MESH_TASKS if rank(row, name) == 0) or ('general',)
-        rows.append(Route(
+        endpoints[endpoint_env] = base + '/chat/completions'
+        route = Route(
             id=row['id'],
             kind='llm_api',
             endpoint_env=endpoint_env,
-            capabilities=capabilities,
+            # Task suitability is a preference, not a hard capability gate: retaining
+            # every task lets another free provider take over if the best-ranked one fails.
+            capabilities=MESH_TASKS,
             max_concurrency=1,
             timeout_ms=max(1, int(router.cloud_timeout * 1000)),
             cost_tier='free',
@@ -130,11 +169,19 @@ def mesh_routes(router, *, public_only, task):
             priority=rank(row, task) if task in MESH_TASKS else 0,
             model=row['model'],
             api_key_env=None,
-        ))
-    return RouteRegistry(rows), endpoints
+        )
+        rows.append((route, row['provider']))
+    selected = _select_fallback_rows(rows)
+    registry = RouteRegistry(selected)
+    selected_endpoints = {route.endpoint_env: endpoints[route.endpoint_env] for route in registry}
+    return registry, selected_endpoints
 
 
 def _mesh_config(router, settings, endpoints, public_only):
+    allowed_hosts = tuple(sorted({
+        host for endpoint in endpoints.values()
+        if (host := urlsplit(endpoint).hostname)
+    }))
     return MeshConfig(
         allow_untrusted_runners=public_only,
         quarantine_all=False,
@@ -145,6 +192,7 @@ def _mesh_config(router, settings, endpoints, public_only):
         max_response_bytes=2_000_000,
         block_private_networks=True,
         require_tls=True,
+        allowed_hosts=allowed_hosts,
         max_retries=0,
         allow_local_endpoints=False,
         allow_missing_endpoints=False,
