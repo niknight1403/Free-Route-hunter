@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng && rm
     && useradd --system --uid 10001 --gid 10001 --no-create-home router \
     && mkdir -p /app/data \
     && chown router:router /app/data
-COPY . ./
+COPY --chown=router:router . ./
 USER router
 EXPOSE 8787
 CMD ["python", "route_hunter_runner.py", "--serve"]
