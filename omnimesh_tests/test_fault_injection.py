@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
 import unittest
+from email.utils import formatdate
 
 from omnimesh.circuit import BreakerConfig, BreakerState, CircuitBreaker
 from omnimesh.config import MeshConfig
-from omnimesh.engine import Engine
+from omnimesh.engine import Engine, parse_retry_after
 from omnimesh.errors import PolicyError
 from omnimesh.models import MeshRequest
 from omnimesh.transport import ScriptedReply, ScriptedTransport
@@ -17,6 +19,24 @@ from .helpers import FakeClock, make_config, make_registry, make_route, run
 
 def _request(**metadata) -> MeshRequest:
     return MeshRequest(task_id="t1", prompt="hi", capability="generate", metadata=metadata)
+
+
+class TestRetryAfterParsing(unittest.TestCase):
+    def test_http_date_is_converted_to_bounded_seconds(self) -> None:
+        value = formatdate(time.time() + 3, usegmt=True)
+        seconds = parse_retry_after({"Retry-After": value})
+        self.assertIsNotNone(seconds)
+        self.assertGreaterEqual(seconds, 0)
+        self.assertLessEqual(seconds, 5)
+
+    def test_past_date_and_negative_seconds_are_zero(self) -> None:
+        self.assertEqual(parse_retry_after({"Retry-After": formatdate(1, usegmt=True)}), 0)
+        self.assertEqual(parse_retry_after({"Retry-After": "-3"}), 0)
+
+    def test_large_nonfinite_and_invalid_values_are_safe(self) -> None:
+        self.assertEqual(parse_retry_after({"Retry-After": "120"}), 5)
+        self.assertIsNone(parse_retry_after({"Retry-After": "NaN"}))
+        self.assertIsNone(parse_retry_after({"Retry-After": "not-a-date"}))
 
 
 class TestTransportFaults(unittest.TestCase):
@@ -207,7 +227,7 @@ class TestSecretLeakPrevention(unittest.TestCase):
         config = make_config(registry, allow_untrusted_runners=True)
         engine = Engine(registry, config, transport)
         request = MeshRequest(
-            task_id="t1", prompt="-----BEGIN RSA PRIVATE KEY-----", capability="generate"
+            task_id="t1", prompt="-----BEGIN " + "RSA PRIVATE KEY" + "-----", capability="generate"
         )
         result = run(engine.run_cascade(request))
         self.assertFalse(result.ok)

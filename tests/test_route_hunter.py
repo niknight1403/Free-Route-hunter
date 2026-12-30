@@ -283,7 +283,9 @@ def test_generated_mcp_route_is_never_executed(runner_with_config: FreeRouteHunt
     spawn.assert_not_called()
 
 
-def test_run_chain_failover_schema_validation_and_cache(runner_with_config: FreeRouteHunterRunner) -> None:
+def test_run_chain_failover_schema_validation_and_cache(runner_with_config: FreeRouteHunterRunner, monkeypatch) -> None:
+    monkeypatch.setenv("ROUTER_OPENROUTER_FREE_CONFIRMED", "true")
+    monkeypatch.setenv("ROUTER_OPENROUTER_PUBLIC_PROMPTS_ONLY", "true")
     schema = {"type": "object", "required": ["summary"]}
     with (
         patch.object(
@@ -354,7 +356,7 @@ def test_production_routes_are_free_and_fallback_references_resolve() -> None:
         route for route in config["routes"]["llm"] if route.get("provider") == "openrouter"
     ]
     assert len(openrouter_routes) >= 10
-    assert all(route["status"] == "active" for route in openrouter_routes)
+    assert all(route["status"] == "gated_terms_review" for route in openrouter_routes)
     assert all(
         route["model"] == "openrouter/free" or route["model"].endswith(":free")
         for route in openrouter_routes

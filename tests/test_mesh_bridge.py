@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from plugins import mesh_bridge
+from plugins import kilo_catalog, mesh_bridge
 from route_hunter_runner import _resolve_env_placeholders
 from unified_router import BASES, UnifiedRouter
 
@@ -30,6 +30,13 @@ ENV = {
     'MASTER_ROUTER_KEY': KEY,
 }
 MESH_ENV = {**ENV, 'ROUTER_OMNIMESH_ENABLED': 'true'}
+PUBLIC_FREE_HEADERS = {'X-Route-Hunter-Free-Only': '1', 'X-Route-Hunter-Public-Only': '1'}
+
+
+@pytest.fixture(autouse=True)
+def mock_verified_kilo_catalog(monkeypatch):
+    monkeypatch.setattr(kilo_catalog, 'is_zero_cost_available',
+                        lambda model: model == kilo_catalog.MODEL)
 
 
 def make(tmp_path, env, transport):
@@ -158,7 +165,7 @@ def test_mesh_cascade_plan_is_bounded_to_three_routes(tmp_path):
         code, payload = Client(server).call(
             'POST', '/v1/mesh/execute',
             {'mode': 'cascade', 'dry_run': True, 'prompt': 'hello'},
-            {'X-Route-Hunter-Free-Only': '1'})
+            PUBLIC_FREE_HEADERS)
         assert code == 200
         assert 1 <= len(payload['result']['plan']) <= mesh_bridge.MESH_MAX_ROUTES
         assert not calls
@@ -175,7 +182,7 @@ def test_mesh_cascade_dry_run_plans_without_upstream(tmp_path):
         code, payload = Client(server).call(
             'POST', '/v1/mesh/execute',
             {'mode': 'cascade', 'dry_run': True, 'prompt': 'hello mesh'},
-            {'X-Route-Hunter-Free-Only': '1'})
+            PUBLIC_FREE_HEADERS)
         assert code == 200
         assert payload['dryRun'] is True and payload['result']['ok'] is True
         plan = payload['result']['plan']
@@ -195,10 +202,13 @@ def test_mesh_cascade_executes_through_router_policy(tmp_path):
         code, payload = Client(server).call(
             'POST', '/v1/mesh/execute',
             {'mode': 'cascade', 'prompt': 'hello mesh', 'max_tokens': 32},
-            {'X-Route-Hunter-Free-Only': '1'})
+            PUBLIC_FREE_HEADERS)
         assert code == 200
         result = payload['result']
-        assert result['ok'] is True and result['output'] == 'mesh fixture output'
+        assert result['ok'] is True
+        assert result['output'].startswith('<untrusted_runner_output route="kilo-free" trust="quarantine">')
+        assert 'mesh fixture output' in result['output']
+        assert result['output'].endswith('</untrusted_runner_output>')
         assert len(result['route_ids']) == 1
         assert len(calls) == 1
         url, body, token, _timeout = calls[0]
@@ -222,12 +232,12 @@ def test_mesh_fanout_is_bounded_and_chunked(tmp_path):
         too_long = 'x' * 900  # five chunks at 200 characters
         code, payload = client.call('POST', '/v1/mesh/execute',
                                     {'mode': 'fan_out_map_reduce', 'prompt': too_long},
-                                    {'X-Route-Hunter-Free-Only': '1'})
+                                    PUBLIC_FREE_HEADERS)
         assert code == 413 and payload['error']['code'] == 'mesh_fanout_too_large'
         assert not calls
         code, payload = client.call('POST', '/v1/mesh/execute',
                                     {'mode': 'fan_out_map_reduce', 'prompt': 'y' * 350},
-                                    {'X-Route-Hunter-Free-Only': '1'})
+                                    PUBLIC_FREE_HEADERS)
         assert code == 200 and payload['chunks'] == 2
         assert payload['result']['ok'] is True and len(calls) == 2
     finally:
@@ -259,7 +269,7 @@ def test_mesh_registry_excludes_local_and_prepaid(tmp_path):
            'NANOGPT_PRICE_INPUT_MICRO_USD_PER_MTOK': '1000',
            'NANOGPT_PRICE_OUTPUT_MICRO_USD_PER_MTOK': '1000'}
     router = make(tmp_path, env, lambda *args: (200, REPLY, None))
-    registry, endpoints = mesh_bridge.mesh_routes(router, public_only=False, task='general')
+    registry, endpoints = mesh_bridge.mesh_routes(router, public_only=True, task='general')
     providers = {router.routes[route_id]['provider'] for route_id in registry.ids()}
     stages = {router.routes[route_id]['stage'] for route_id in registry.ids()}
     assert stages == {1}
@@ -274,7 +284,7 @@ def test_mesh_public_providers_need_attestation_and_are_quarantined(tmp_path):
     opened, _ = mesh_bridge.mesh_routes(router, public_only=True, task='general')
     assert 'kilo-free' in opened.ids()
     assert opened['kilo-free'].trust_level == 'untrusted_quarantine'
-    assert closed['sambanova-oss-free'].trust_level == 'trusted'
+    assert not closed.ids()
 
 
 def test_mesh_never_receives_credentials(tmp_path):

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type { Session } from "@supabase/supabase-js";
 import {
   Activity,
   AlertTriangle,
@@ -7,6 +8,7 @@ import {
   Clock,
   KeyRound,
   Layers,
+  LogOut,
   RefreshCw,
   ShieldOff,
   Timer,
@@ -55,22 +57,16 @@ function cascadeFor(
     .filter(
       (r) =>
         r.task_profiles.includes(profile) &&
-        r.status !== "disabled" &&
+        r.status === "healthy" &&
+        r.last_status_code !== null &&
+        r.last_status_code >= 200 &&
+        r.last_status_code < 300 &&
+        r.context_window >= taskContextTokens &&
         !isCoolingDown(r)
     )
-    // Context fit: a route whose window cannot hold the task context is
-    // deprioritized (locked per task-type, not globally killed).
-    .map((r) => ({
-      route: r,
-      contextFit: r.context_window >= taskContextTokens ? 1 : r.context_window / taskContextTokens,
-    }))
-    .sort(
-      (a, b) =>
-        (b.route.score * 0.7 + b.contextFit * 0.3) -
-        (a.route.score * 0.7 + a.contextFit * 0.3)
-    );
-  const primary = eligible[0]?.route ?? null;
-  const fallbacks = eligible.slice(1, 3).map((e) => e.route);
+    .sort((a, b) => b.score - a.score);
+  const primary = eligible[0] ?? null;
+  const fallbacks = eligible.slice(1, 3);
   return { primary, fallbacks, exhausted: eligible.length === 0, reason: "" };
 }
 
@@ -81,21 +77,27 @@ function KeyDialog({
 }: {
   route: FrhRoute | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: () => void | Promise<void>;
 }) {
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   if (!route) return null;
   const secretName = route.key_secret_name ?? `${route.name.toUpperCase()}_API_KEY`;
+  const close = () => {
+    setApiKey("");
+    setErr(null);
+    onClose();
+  };
 
   const save = async () => {
     setSaving(true);
     setErr(null);
     try {
       await callProbeRunner("save-key", { secret_name: secretName, api_key: apiKey });
-      onSaved();
-      onClose();
+      setApiKey("");
+      await onSaved();
+      close();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Speichern fehlgeschlagen");
     } finally {
@@ -116,7 +118,7 @@ function KeyDialog({
               <p className="text-xs text-zinc-500">Wird verschlüsselt serverseitig gespeichert, nie im Klartext angezeigt.</p>
             </div>
           </div>
-          <button onClick={onClose} className="text-zinc-500 hover:text-zinc-300">
+          <button onClick={close} className="text-zinc-500 hover:text-zinc-300">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -130,7 +132,7 @@ function KeyDialog({
         />
         {err && <p className="text-xs text-rose-400 mt-2">{err}</p>}
         <div className="flex justify-end gap-2 mt-4">
-          <button onClick={onClose} className="rounded-lg px-3 py-2 text-sm text-zinc-400 hover:text-zinc-200">
+          <button onClick={close} className="rounded-lg px-3 py-2 text-sm text-zinc-400 hover:text-zinc-200">
             Abbrechen
           </button>
           <button
@@ -138,7 +140,7 @@ function KeyDialog({
             disabled={saving || apiKey.length < 8}
             className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-sm font-medium disabled:opacity-50"
           >
-            {saving ? "Speichern…" : "Speichern & neu prüfen"}
+            {saving ? "Speichern…" : "Sicher speichern"}
           </button>
         </div>
       </div>
@@ -146,9 +148,125 @@ function KeyDialog({
   );
 }
 
+function AuthScreen() {
+  const [mode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      if (mode === "sign-up") {
+        if (password.length < 12) {
+          setError("Für ein neues Konto muss das Passwort mindestens 12 Zeichen lang sein.");
+          return;
+        }
+        const { data, error: signUpError } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: { emailRedirectTo: window.location.origin },
+        });
+        if (signUpError) throw signUpError;
+        if (!data.session) {
+          setMessage("Konto angelegt. Bestätige die E-Mail-Adresse und melde dich danach an.");
+        }
+      } else {
+        const { error: signInError } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (signInError) throw signInError;
+      }
+    } catch {
+      setError("Anmeldung nicht möglich. Prüfe deine Eingaben und die E-Mail-Bestätigung.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <main className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
+      <section className="w-full max-w-md rounded-xl border border-zinc-800 bg-zinc-900/70 p-6 shadow-xl">
+        <div className="mb-6 flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15">
+            <Activity className="h-5 w-5 text-emerald-400" />
+          </div>
+          <div>
+            <h1 className="text-lg font-semibold">Free-Route-hunter</h1>
+            <p className="text-xs text-zinc-500">Privater Zugriff auf deine Routen und Keys</p>
+          </div>
+        </div>
+        <div className="mb-5 flex rounded-lg bg-zinc-950 p-1">
+          <button
+            type="button"
+            onClick={() => { setMode("sign-in"); setError(null); setMessage(null); }}
+            className={`flex-1 rounded-md px-3 py-2 text-sm ${mode === "sign-in" ? "bg-zinc-800 text-white" : "text-zinc-400"}`}
+          >
+            Anmelden
+          </button>
+          <button
+            type="button"
+            onClick={() => { setMode("sign-up"); setError(null); setMessage(null); }}
+            className={`flex-1 rounded-md px-3 py-2 text-sm ${mode === "sign-up" ? "bg-zinc-800 text-white" : "text-zinc-400"}`}
+          >
+            Konto erstellen
+          </button>
+        </div>
+        <form onSubmit={submit} className="space-y-4">
+          <label className="block text-sm text-zinc-300">
+            E-Mail-Adresse
+            <input
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/50"
+            />
+          </label>
+          <label className="block text-sm text-zinc-300">
+            Passwort
+            <input
+              type="password"
+              autoComplete={mode === "sign-in" ? "current-password" : "new-password"}
+              required
+              minLength={mode === "sign-up" ? 12 : undefined}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600/50"
+            />
+            {mode === "sign-up" && <span className="mt-1 block text-xs text-zinc-500">Mindestens 12 Zeichen.</span>}
+          </label>
+          {error && <p role="alert" className="text-sm text-rose-400">{error}</p>}
+          {message && <p role="status" className="text-sm text-emerald-300">{message}</p>}
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-medium hover:bg-emerald-500 disabled:opacity-50"
+          >
+            {busy ? "Bitte warten…" : mode === "sign-in" ? "Anmelden" : "Konto erstellen"}
+          </button>
+        </form>
+        <p className="mt-4 text-xs leading-relaxed text-zinc-500">
+          Deine Routen, Probe-Ergebnisse und Provider-Keys sind deinem Konto zugeordnet und
+          für andere Konten nicht sichtbar.
+        </p>
+      </section>
+    </main>
+  );
+}
+
 export default function App() {
   const [routes, setRoutes] = useState<FrhRoute[]>([]);
   const [probes, setProbes] = useState<ProbeResult[]>([]);
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [probing, setProbing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -157,8 +275,9 @@ export default function App() {
   const [configuredSecrets, setConfiguredSecrets] = useState<string[]>([]);
   const [keyDialogRoute, setKeyDialogRoute] = useState<FrhRoute | null>(null);
   const [taskContextTokens, setTaskContextTokens] = useState(32000);
+  const activeUserId = useRef<string | null>(null);
 
-  const loadData = async () => {
+  const loadData = useCallback(async (userId: string) => {
     const [{ data: routeData, error: routeErr }, { data: probeData, error: probeErr }] =
       await Promise.all([
         supabase.from("frh_routes").select("*").order("score", { ascending: false }),
@@ -168,6 +287,7 @@ export default function App() {
           .order("checked_at", { ascending: false })
           .limit(100),
       ]);
+    if (activeUserId.current !== userId) return;
     if (routeErr || probeErr) {
       setError(routeErr?.message ?? probeErr?.message ?? "Ladefehler");
       return;
@@ -175,21 +295,65 @@ export default function App() {
     setRoutes((routeData ?? []) as FrhRoute[]);
     setProbes((probeData ?? []) as ProbeResult[]);
     setError(null);
-    listVaultSecretNames().then(setConfiguredSecrets).catch(() => setConfiguredSecrets([]));
-  };
+    try {
+      const secretNames = await listVaultSecretNames();
+      if (activeUserId.current === userId) setConfiguredSecrets(secretNames);
+    } catch {
+      if (activeUserId.current === userId) setConfiguredSecrets([]);
+    }
+  }, []);
 
   useEffect(() => {
-    loadData().finally(() => setLoading(false));
-  }, []);
+    let mounted = true;
+    let authEventReceived = false;
+    const applySession = (nextSession: Session | null) => {
+      const nextUserId = nextSession?.user.id ?? null;
+      const userChanged = activeUserId.current !== nextUserId;
+      if (userChanged) {
+        setRoutes([]);
+        setProbes([]);
+        setConfiguredSecrets([]);
+        setKeyDialogRoute(null);
+        setError(null);
+      }
+      activeUserId.current = nextUserId;
+      setSession(nextSession);
+      if (userChanged && nextSession) {
+        const userId = nextSession.user.id;
+        setLoading(true);
+        queueMicrotask(() => {
+          if (activeUserId.current !== userId) return;
+          void loadData(userId).finally(() => {
+            if (activeUserId.current === userId) setLoading(false);
+          });
+        });
+      } else if (!nextSession) {
+        setLoading(false);
+      }
+      setAuthLoading(false);
+    };
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      authEventReceived = true;
+      applySession(nextSession);
+    });
+    void supabase.auth.getSession().then(({ data, error: sessionError }) => {
+      if (!mounted || authEventReceived) return;
+      applySession(sessionError ? null : data.session);
+    });
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [loadData]);
 
   const runSeed = async () => {
     setProbing(true);
     setError(null);
     try {
       await callProbeRunner("seed");
-      await callProbeRunner("probe");
       setLastRun(new Date().toLocaleTimeString("de-DE"));
-      await loadData();
+      await loadData(session!.user.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unbekannter Fehler");
     } finally {
@@ -203,7 +367,7 @@ export default function App() {
     try {
       await callProbeRunner("probe");
       setLastRun(new Date().toLocaleTimeString("de-DE"));
-      await loadData();
+      await loadData(session!.user.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unbekannter Fehler");
     } finally {
@@ -229,13 +393,14 @@ export default function App() {
     (r) => r.status === "quarantined" || r.status === "rate_limited" || r.status === "degraded"
   ).length;
 
-  if (loading) {
+  if (authLoading || (session && loading)) {
     return (
       <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center">
         <RefreshCw className="h-6 w-6 animate-spin text-zinc-500" />
       </div>
     );
   }
+  if (!session) return <AuthScreen />;
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
@@ -253,6 +418,9 @@ export default function App() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <span className="hidden md:inline text-xs text-zinc-500 mr-2">
+              {session.user.email}
+            </span>
             {lastRun && (
               <span className="text-xs text-zinc-500 mr-2">
                 Letzter Lauf: {lastRun}
@@ -278,6 +446,13 @@ export default function App() {
                 {probing ? "Probe läuft…" : "Health-Check starten"}
               </button>
             )}
+            <button
+              onClick={() => { void supabase.auth.signOut(); }}
+              className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <LogOut className="h-4 w-4" />
+              Abmelden
+            </button>
           </div>
         </div>
       </header>
@@ -365,8 +540,10 @@ export default function App() {
               </div>
               {cascade.exhausted ? (
                 <div className="text-sm text-rose-300 border border-rose-500/30 bg-rose-500/10 rounded-lg px-4 py-3">
-                  <strong>exhausted:</strong> Keine verfügbare Route für Profil „
-                  {selectedProfile}". Alle Slots sind gesperrt oder im Cooldown.
+                  <strong>Keine passende verifizierte Route:</strong> Für Profil „
+                  {selectedProfile}" gibt es keine gesunde, erfolgreich geprüfte Route mit
+                  mindestens {taskContextTokens.toLocaleString("de-DE")} Kontext-Tokens.
+                  Starte einen Health-Check oder wähle ein kleineres Kontextfenster.
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -566,9 +743,7 @@ export default function App() {
         route={keyDialogRoute}
         onClose={() => setKeyDialogRoute(null)}
         onSaved={async () => {
-          await callProbeRunner("probe");
-          setLastRun(new Date().toLocaleTimeString("de-DE"));
-          await loadData();
+          await loadData(session.user.id);
         }}
       />
     </div>

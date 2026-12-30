@@ -6,7 +6,7 @@
     "policy": "STRICT_FREE_ONLY",
     "currency": "EUR",
     "max_cost_per_request": 0,
-    "catalog_checked_at": "2026-11-29",
+    "catalog_checked_at": "2026-12-30",
     "catalog_source": "https://openrouter.ai/api/v1/models?endpoints=%2Fapi%2Fv1%2Fchat%2Fcompletions&max_price=0",
     "catalog_filter": "prompt and completion prices are zero; text output; Chat Completions supported",
     "quota_notice": "Provider quotas and catalog availability change. OpenRouter daily limits are provider-enforced; local RPM limits are per process.",
@@ -23,10 +23,11 @@
       "penalty_on_5xx_or_timeout": 0.25,
       "reward_on_success": 0.05
     },
-    "last_manual_route_update": "2026-12-08",
-    "last_manual_route_source": "https://openrouter.ai/recursive/flint-v1.1%3Afree",
-    "last_manual_route_note": "Flint 1.1 replaces Flint 1.0; provider listing checked, authenticated inference not yet verified. Full API catalog timestamp remains unchanged.",
-    "independent_provider_review": "2026-12-15; Groq retired Llama defaults replaced, current Gemini free-tier documentation reviewed; account-specific live tests still required"
+    "last_manual_route_update": "2026-12-30",
+    "last_manual_route_source": "https://catalog.endpoints.ai.ovh.net/rest/v1/models_v2",
+    "last_manual_route_note": "Kilo Solar Mini 4.5 is fixed to its zero-price upstream with provider-only, deny-collection, ZDR and max-price gates. OVH Olala mini, summarise and translate are catalog-gated at zero price and anonymous 2 RPM. OpenRouter zero-price :free variants require explicit account and public-prompt gates because API-credit access terms conflict; dynamic discovery is off by default.",
+    "independent_provider_review": "2026-12-30; free-provider docs screened; account-key providers remain gated and live quotas vary",
+    "openrouter_access_notice": "Free-variant documentation says no credit purchase is needed for all-free use, while OpenRouter Terms §4.1 require credits for API access. OpenRouter inference is disabled by default and restricted to public-only requests with zero-price caps and no paid provider fallback."
   },
   "unified_proxy": {
     "routes": [
@@ -72,7 +73,7 @@
         "provider_type": "aggregator",
         "stage": 1,
         "cost_tier": "free",
-        "model": "kilo-auto/free",
+        "model": "upstage/solar-mini-4-5-free",
         "key_env": "KILO_API_KEY"
       },
       {
@@ -148,30 +149,30 @@
         "key_env": "CLOUDFLARE_API_TOKEN"
       },
       {
-        "id": "ovh-oss20-free",
+        "id": "ovh-olala-free",
         "provider": "ovh",
         "provider_type": "free_tier",
         "stage": 1,
         "cost_tier": "free",
-        "model": "gpt-oss-20b",
+        "model": "Olala-v1.0-mini-7A1B",
         "key_env": "OVH_ANONYMOUS_UNUSED"
       },
       {
-        "id": "ovh-oss120-free",
+        "id": "ovh-olala-summarise-free",
         "provider": "ovh",
         "provider_type": "free_tier",
         "stage": 1,
         "cost_tier": "free",
-        "model": "gpt-oss-120b",
+        "model": "Olala-v1.0-summarise",
         "key_env": "OVH_ANONYMOUS_UNUSED"
       },
       {
-        "id": "ovh-llama-free",
+        "id": "ovh-olala-translate-free",
         "provider": "ovh",
         "provider_type": "free_tier",
         "stage": 1,
         "cost_tier": "free",
-        "model": "Meta-Llama-3_3-70B-Instruct",
+        "model": "Olala-v1.0-translate",
         "key_env": "OVH_ANONYMOUS_UNUSED"
       },
       {
@@ -310,6 +311,15 @@
         "model": "deepseek-r1:1.5b"
       },
       {
+        "id": "omniroute-aihorde-qwen3-8b-free",
+        "provider": "omniroute",
+        "provider_type": "aggregator",
+        "stage": 1,
+        "cost_tier": "free",
+        "model": "aihorde/koboldcpp/Qwen3-8B",
+        "key_env": "OMNIROUTE_API_KEY"
+      },
+      {
         "id": "openrouter-prepaid",
         "provider": "openrouter",
         "provider_type": "aggregator",
@@ -338,6 +348,16 @@
         "model": "${VENICE_MODEL}",
         "key_env": "VENICE_API_KEY",
         "price_env_prefix": "VENICE"
+      },
+      {
+        "id": "omniroute-prepaid",
+        "provider": "omniroute",
+        "provider_type": "aggregator",
+        "stage": 3,
+        "cost_tier": "prepaid_payg",
+        "model": "${OMNIROUTE_MODEL:-auto}",
+        "key_env": "OMNIROUTE_API_KEY",
+        "price_env_prefix": "OMNIROUTE"
       }
     ]
   },
@@ -378,6 +398,14 @@
       "crossref_public": {
         "rpm_limit": 10,
         "min_interval_ms": 1000
+      },
+      "wikidata_public": {
+        "rpm_limit": 60,
+        "min_interval_ms": 1000
+      },
+      "arxiv_public": {
+        "rpm_limit": 20,
+        "min_interval_ms": 3000
       }
     }
   },
@@ -407,7 +435,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 30000,
         "priority": 1,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_nemotron_3_5_lightning_free",
@@ -431,7 +459,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 30000,
         "priority": 2,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_gemma_4_31b_free",
@@ -455,32 +483,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 35000,
         "priority": 3,
-        "status": "active"
-      },
-      {
-        "id": "llm_ernie_5_5_flash_preview_free",
-        "label": "Baidu ERNIE 5.5 Flash Preview (Free)",
-        "kind": "llm",
-        "provider": "openrouter",
-        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
-        "auth": {
-          "type": "bearer",
-          "env_var": "OPENROUTER_API_KEY"
-        },
-        "model": "baidu/ernie-5.5-flash-preview:free",
-        "context_window": 1024000,
-        "capabilities": [
-          "general",
-          "reasoning",
-          "tool_calling",
-          "structured_output"
-        ],
-        "cost": 0,
-        "free_only": true,
-        "rate_limit_profile": "openrouter_free_tier",
-        "timeout_ms": 35000,
-        "priority": 4,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_nemotron_3_5_super_vl_free",
@@ -505,7 +508,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 35000,
         "priority": 5,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_nemotron_3_ultra_free",
@@ -529,7 +532,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 45000,
         "priority": 6,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_gemma_4_26b_free",
@@ -553,7 +556,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 35000,
         "priority": 7,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_nemotron_3_nano_omni_free",
@@ -577,7 +580,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 35000,
         "priority": 8,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_particle_1_free",
@@ -602,7 +605,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 35000,
         "priority": 9,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_liquid_lfm_3_1_7b_free",
@@ -627,7 +630,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 30000,
         "priority": 10,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_recursive_flint_v1_1_free",
@@ -652,7 +655,7 @@
         "rate_limit_profile": "openrouter_free_tier",
         "timeout_ms": 30000,
         "priority": 11,
-        "status": "active"
+        "status": "gated_terms_review"
       },
       {
         "id": "llm_local_ollama_fallback",
@@ -780,6 +783,49 @@
         "timeout_ms": 12000,
         "priority": 1,
         "status": "active"
+      },
+      {
+        "id": "api_wikidata_search",
+        "label": "Wikidata entity search (public-only)",
+        "kind": "api",
+        "method": "GET",
+        "endpoint": "https://www.wikidata.org/w/api.php",
+        "auth": {
+          "type": "none"
+        },
+        "capabilities": [
+          "entity_lookup",
+          "knowledge_lookup"
+        ],
+        "cost": 0,
+        "free_only": true,
+        "public_only": true,
+        "rate_limit_profile": "wikidata_public",
+        "timeout_ms": 8000,
+        "priority": 2,
+        "status": "active"
+      },
+      {
+        "id": "api_arxiv_search",
+        "label": "arXiv scholarly search (public-only)",
+        "kind": "api",
+        "method": "GET",
+        "endpoint": "https://export.arxiv.org/api/query",
+        "auth": {
+          "type": "none"
+        },
+        "capabilities": [
+          "literature_search",
+          "research_metadata",
+          "abstract_lookup"
+        ],
+        "cost": 0,
+        "free_only": true,
+        "public_only": true,
+        "rate_limit_profile": "arxiv_public",
+        "timeout_ms": 10000,
+        "priority": 2,
+        "status": "active"
       }
     ],
     "mcp": [
@@ -817,6 +863,35 @@
         "capabilities": [
           "fetch_url",
           "html_to_markdown"
+        ],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "local_mcp_and_plugin",
+        "timeout_ms": 20000,
+        "priority": 1,
+        "status": "configurable"
+      },
+      {
+        "id": "mcp_frh_local_tools",
+        "label": "Free Route Hunter local MCP tools",
+        "kind": "mcp",
+        "transport": "stdio",
+        "command": "python3",
+        "args": [
+          "-m",
+          "scripts.mcp_server"
+        ],
+        "capabilities": [
+          "wikidata_search",
+          "arxiv_search",
+          "tts_auto_wav",
+          "tts_wav",
+          "tts_neural_wav",
+          "context_chunk",
+          "json_check",
+          "python_check",
+          "sha256_text",
+          "text_diff"
         ],
         "cost": 0,
         "free_only": true,
@@ -877,6 +952,40 @@
         "timeout_ms": 1500,
         "priority": 1,
         "status": "active"
+      },
+      {
+        "id": "plugin_public_lookup_tools",
+        "label": "Public Wikidata and arXiv lookup tools",
+        "kind": "plugin",
+        "runtime": "python_local",
+        "entrypoint": "plugins/public_data_tools.py:wikidata_search",
+        "capabilities": [
+          "public_entity_search",
+          "public_scholarly_search"
+        ],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "arxiv_public",
+        "timeout_ms": 10000,
+        "priority": 1,
+        "status": "active"
+      },
+      {
+        "id": "plugin_local_tts_fallback",
+        "label": "Piper-to-eSpeak local speech fallback",
+        "kind": "plugin",
+        "runtime": "python_local",
+        "entrypoint": "plugins/tool_gateway.py:execute_tool",
+        "capabilities": [
+          "offline_tts",
+          "local_speech_fallback"
+        ],
+        "cost": 0,
+        "free_only": true,
+        "rate_limit_profile": "local_mcp_and_plugin",
+        "timeout_ms": 45000,
+        "priority": 1,
+        "status": "active"
       }
     ]
   },
@@ -900,7 +1009,6 @@
             "llm_openrouter_auto_free",
             "llm_nemotron_3_5_lightning_free",
             "llm_gemma_4_31b_free",
-            "llm_ernie_5_5_flash_preview_free",
             "llm_nemotron_3_5_super_vl_free",
             "llm_nemotron_3_ultra_free",
             "llm_gemma_4_26b_free",
@@ -936,7 +1044,9 @@
           "type": "api_group",
           "route_ids": [
             "api_wikipedia_rest_summary",
-            "api_duckduckgo_instant"
+            "api_duckduckgo_instant",
+            "api_wikidata_search",
+            "api_arxiv_search"
           ],
           "mode": "first_valid_response"
         },
@@ -946,7 +1056,6 @@
             "llm_openrouter_auto_free",
             "llm_nemotron_3_5_lightning_free",
             "llm_gemma_4_31b_free",
-            "llm_ernie_5_5_flash_preview_free",
             "llm_nemotron_3_5_super_vl_free",
             "llm_nemotron_3_ultra_free",
             "llm_gemma_4_26b_free",
@@ -986,7 +1095,6 @@
             "llm_openrouter_auto_free",
             "llm_nemotron_3_5_lightning_free",
             "llm_gemma_4_31b_free",
-            "llm_ernie_5_5_flash_preview_free",
             "llm_nemotron_3_5_super_vl_free",
             "llm_nemotron_3_ultra_free",
             "llm_gemma_4_26b_free",
@@ -1026,7 +1134,6 @@
             "llm_openrouter_auto_free",
             "llm_nemotron_3_5_lightning_free",
             "llm_gemma_4_31b_free",
-            "llm_ernie_5_5_flash_preview_free",
             "llm_nemotron_3_5_super_vl_free",
             "llm_nemotron_3_ultra_free",
             "llm_gemma_4_26b_free",
@@ -1066,7 +1173,6 @@
             "llm_openrouter_auto_free",
             "llm_nemotron_3_5_lightning_free",
             "llm_gemma_4_31b_free",
-            "llm_ernie_5_5_flash_preview_free",
             "llm_nemotron_3_5_super_vl_free",
             "llm_nemotron_3_ultra_free",
             "llm_gemma_4_26b_free",

@@ -9,9 +9,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 
 from .chunking import Chunk, chunk_text, merge_partials
@@ -105,9 +108,18 @@ def parse_retry_after(headers: dict[str, str]) -> float | None:
         if key.lower() != "retry-after":
             continue
         try:
-            return max(0.0, float(value))
+            seconds = float(value)
         except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(value)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                seconds = retry_at.timestamp() - time.time()
+            except (OverflowError, TypeError, ValueError, OSError):
+                return None
+        if not math.isfinite(seconds):
             return None
+        return min(MAX_RETRY_AFTER_S, max(0.0, seconds))
     return None
 
 

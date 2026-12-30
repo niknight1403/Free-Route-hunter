@@ -20,6 +20,39 @@ def test_real_local_wav():
         with pytest.raises(ValueError):
             execute_tool({'tool':'tts_wav','arguments':args})
 
+
+def test_public_data_tools_are_fixed_and_public_only(monkeypatch):
+    from plugins import public_data_tools
+    monkeypatch.setattr(public_data_tools, '_pace', lambda _provider: None)
+    def request(url, accept, timeout=8.0):
+        if url.startswith(public_data_tools.WIKIDATA_ENDPOINT):
+            assert accept == 'application/json' and 'language=de' in url
+            return json.dumps({'search':[{'id':'Q42','label':'Douglas Adams','description':'writer'}]}).encode()
+        if url.startswith(public_data_tools.ARXIV_ENDPOINT):
+            assert accept == 'application/atom+xml'
+            return b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2601.12345</id><title>Bounded Search</title><summary>Public paper</summary><published>2026-01-01T00:00:00Z</published></entry></feed>'
+        raise AssertionError('unexpected public-data endpoint')
+    monkeypatch.setattr(public_data_tools, '_request_bytes', request)
+    wiki = execute_tool({'tool':'wikidata_search','arguments':{'text':'Douglas Adams','public_only':True,'language':'de'}})
+    paper = execute_tool({'tool':'arxiv_search','arguments':{'text':'bounded systems','public_only':True}})
+    assert wiki['cost'] == 0 and wiki['result']['results'][0]['id'] == 'Q42'
+    assert paper['cost'] == 0 and paper['result']['results'][0]['url'].startswith('https://arxiv.org/abs/')
+    with pytest.raises(ValueError):
+        execute_tool({'tool':'wikidata_search','arguments':{'text':'private','public_only':False}})
+    with pytest.raises(ValueError):
+        public_data_tools.wikidata_search('test', public_only=True, language=[])
+
+
+def test_tts_auto_falls_back_from_piper_to_local(monkeypatch):
+    from plugins import tts_local, tts_neural
+    monkeypatch.setattr(tts_neural, 'available', lambda: True)
+    monkeypatch.setattr(tts_neural, 'synthesize', lambda *_: (_ for _ in ()).throw(ValueError('piper unavailable')))
+    monkeypatch.setattr(tts_local, 'available', lambda: True)
+    monkeypatch.setattr(tts_local, 'synthesize', lambda text, language, rate: {'engine':'local-fallback','sample_rate':22050})
+    result = execute_tool({'tool':'tts_auto_wav','arguments':{'text':'Hallo','language':'de'}})
+    assert result['cost'] == 0 and result['result']['engine'] == 'local-fallback'
+
+
 def test_real_mcp_stdio():
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -42,7 +75,9 @@ def test_real_mcp_stdio():
             async with ClientSession(read,write) as session:
                 await session.initialize()
                 tools=await session.list_tools()
-                assert {x.name for x in tools.tools}=={'context_chunk','json_check','tts_wav','python_check','sha256_text','text_diff'}
+                names={x.name for x in tools.tools}
+                assert {'context_chunk','json_check','tts_wav','tts_auto_wav','python_check',
+                        'sha256_text','text_diff','wikidata_search','arxiv_search'} <= names
                 result=await session.call_tool('json_check',{'text':'{"ok":true}'})
                 assert unpack(result)['result']['valid'] is True
                 parsed=await session.call_tool('python_check',{'text':'x=1'})

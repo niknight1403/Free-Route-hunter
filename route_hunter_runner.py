@@ -460,8 +460,20 @@ class FreeRouteHunterRunner:
             raise RouteUnavailable(f"Route {route.get('id')} is not zero-cost")
         status = route.get("status")
         local_ollama = expected_kind == "llm" and route.get("provider") == "ollama_local"
-        if status != "active" and not (local_ollama and status == "unverified_or_local"):
+        provider = route.get("provider")
+        openrouter_gate = (provider == "openrouter" and
+                           os.environ.get("ROUTER_OPENROUTER_FREE_CONFIRMED") == "true" and
+                           os.environ.get("ROUTER_OPENROUTER_PUBLIC_PROMPTS_ONLY") == "true")
+        if status != "active" and not (local_ollama and status == "unverified_or_local") and not (
+            openrouter_gate and status == "gated_terms_review"
+        ):
             raise RouteUnavailable(f"Route {route.get('id')} is not activated (status={status})")
+        if provider == "openrouter":
+            model = str(route.get("model", ""))
+            if not openrouter_gate:
+                raise RouteUnavailable("OpenRouter requires explicit free-account and public-prompt confirmations")
+            if not (model == "openrouter/free" or model.endswith(":free")):
+                raise RouteUnavailable("OpenRouter route model is not explicitly free")
 
     def _compute_backoff_s(self, attempt: int, retry_after: str | None = None) -> float:
         if retry_after:
@@ -557,7 +569,9 @@ class FreeRouteHunterRunner:
         token = os.environ.get(str(env_name), "") if env_name else ""
         if not token:
             raise RouteUnavailable(f"Missing environment variable {env_name or 'for route auth'}")
-        payload = {"model": model, "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}]}
+        payload = {"model": model, "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
+                   "provider": {"max_price": {"prompt": 0, "completion": 0, "request": 0},
+                                "allow_fallbacks": False}}
         status, result, retry_after = self._http_json_request(
             endpoint,
             "POST",

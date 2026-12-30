@@ -33,6 +33,10 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY
         sync: false
+      - key: ROUTER_OPENROUTER_FREE_CONFIRMED
+        value: "false"
+      - key: ROUTER_OPENROUTER_PUBLIC_PROMPTS_ONLY
+        value: "false"
 
       - key: KILO_API_KEY
         sync: false
@@ -65,8 +69,6 @@ services:
       - key: ROUTER_CLOUD_TIMEOUT_S
         value: "12"
 
-      - key: ROUTER_OVH_FREE_ACCOUNT_CONFIRMED
-        value: "false"
       - key: ROUTER_OVH_ANONYMOUS_TEST_ONLY
         value: "false"
 
@@ -102,7 +104,7 @@ services:
         value: "true"
 
       - key: ROUTER_DYNAMIC_FREE_FALLBACK
-        value: "true"
+        value: "false"
       - key: ROUTER_DYNAMIC_FREE_LIMIT
         value: "8"
 

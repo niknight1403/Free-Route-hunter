@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import json
 import ipaddress
+import logging
 import math
 import os
 import re
@@ -25,6 +26,8 @@ from plugins.catalog_audit import eligible
 from plugins.capability_manifest import capability_manifest
 from plugins.tool_gateway import TOOLS, execute_tool, available_tools
 from plugins import mesh_bridge
+from plugins import ovh_catalog
+from plugins import kilo_catalog
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -43,30 +46,39 @@ BASES = {
 }
 TYPE_STAGE = {
     1: {'groq': 'free_tier', 'cerebras': 'free_tier', 'google': 'free_tier', 'openrouter': 'aggregator',
-        'kilo': 'aggregator', 'sambanova': 'free_tier', 'cloudflare': 'free_tier', 'nvidia': 'free_tier', 'ovh': 'free_tier', 'zai': 'free_tier', 'typhoon': 'free_tier'},
+        'kilo': 'aggregator', 'sambanova': 'free_tier', 'cloudflare': 'free_tier', 'nvidia': 'free_tier', 'ovh': 'free_tier', 'zai': 'free_tier', 'typhoon': 'free_tier', 'omniroute': 'aggregator'},
     2: {'ollama': 'ollama_local'},
-    3: {'openrouter': 'aggregator', 'nanogpt': 'aggregator', 'venice': 'aggregator'},
+    3: {'openrouter': 'aggregator', 'nanogpt': 'aggregator', 'venice': 'aggregator', 'omniroute': 'aggregator'},
 }
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$')
 ADDITIONAL_FREE = {
     'zai': ('ZAI_API_KEY', frozenset({'glm-4.7-flash', 'glm-4.5-flash'})),
     'typhoon': ('TYPHOON_API_KEY', frozenset({'typhoon-v2.5-30b-a3b-instruct', 'typhoon-v2.1-12b-instruct'})),
-    'kilo': ('KILO_API_KEY', frozenset({'kilo-auto/free'})),
-    'ovh': ('OVH_ANONYMOUS_UNUSED', frozenset({'gpt-oss-20b', 'gpt-oss-120b', 'Meta-Llama-3_3-70B-Instruct'})),
+    'kilo': ('KILO_API_KEY', frozenset({kilo_catalog.MODEL})),
     'nvidia': ('NVIDIA_API_KEY', frozenset({'openai/gpt-oss-120b', 'meta/llama-3.3-70b-instruct', 'qwen/qwen3-coder-480b-a35b-instruct'})),
     'sambanova': ('SAMBANOVA_API_KEY', frozenset({'gpt-oss-120b', 'Meta-Llama-3.3-70B-Instruct'})),
     'cloudflare': ('CLOUDFLARE_API_TOKEN', frozenset({'@cf/openai/gpt-oss-20b', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/openai/gpt-oss-120b'})),
 }
+OVH_FREE_MODELS = frozenset(ovh_catalog.MODEL_DETAILS)
 ENV = re.compile(r'^[A-Z][A-Z0-9_]{0,95}$')
 MAX_BODY = 262_144
 MAX_RESPONSE = 2_000_000
 ALIASES = ('auto', 'free', 'local')
-PUBLIC_ONLY_PROVIDERS = frozenset({'kilo', 'ovh', 'zai', 'typhoon', 'google'})
+PUBLIC_ONLY_PROVIDERS = frozenset({'openrouter', 'kilo', 'ovh', 'zai', 'typhoon', 'google', 'omniroute'})
 CURRENT_FREE_MODELS = {
     'groq': ('GROQ_API_KEY', frozenset({'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b'})),
     'google': ('GOOGLE_API_KEY', frozenset({'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'})),
 }
-QUARANTINED_PROVIDERS = frozenset({'cerebras'})
+OMNIROUTE_FREE_MODELS = frozenset({'aihorde/koboldcpp/Qwen3-8B'})
+QUARANTINED_PROVIDERS = frozenset({
+    'cerebras', 'groq', 'google', 'sambanova', 'cloudflare', 'nvidia', 'zai', 'typhoon',
+})
+
+
+def requires_public_scope(route):
+    """Return whether this route requires the caller's public-data attestation."""
+    provider = route.get('provider')
+    return provider in PUBLIC_ONLY_PROVIDERS and (provider != 'openrouter' or route.get('stage') == 1)
 
 
 class HTTPProblem(Exception):
@@ -116,14 +128,38 @@ def _ollama_base(raw):
     return urllib.parse.urlunsplit((p.scheme, p.netloc, '/v1', '', ''))
 
 
+def _omniroute_base(raw):
+    try:
+        p = urllib.parse.urlsplit(raw)
+        port = p.port
+    except (TypeError, ValueError):
+        raise ValueError('Invalid OMNIROUTE_BASE_URL') from None
+    if p.scheme not in ('http', 'https') or not p.hostname or p.username or p.password or p.query or p.fragment:
+        raise ValueError('Invalid OMNIROUTE_BASE_URL')
+    if p.path.rstrip('/') not in ('', '/v1'):
+        raise ValueError('OMNIROUTE_BASE_URL path must be empty or /v1')
+    if p.scheme == 'http' and p.hostname not in ('localhost', 'omniroute', 'host.docker.internal'):
+        try:
+            ip = ipaddress.ip_address(p.hostname)
+        except ValueError:
+            raise ValueError('Public OmniRoute endpoints require HTTPS') from None
+        if not (ip.is_loopback or (ip.is_private and not ip.is_unspecified and not ip.is_link_local)):
+            raise ValueError('Public OmniRoute endpoints require HTTPS')
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError('Invalid OMNIROUTE_BASE_URL port')
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, '/v1', '', ''))
+
+
 def _reject_constant(_):
     raise ValueError('Non-JSON numeric constant')
 
 
-def http_json(url, payload, token, timeout):
+def http_json(url, payload, token, timeout, extra_headers=None):
     # No redirect and no ambient proxy for private Ollama requests (or BYOK traffic).
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     headers = {'Accept': 'application/json', 'User-Agent': 'FreeRouteHunter/2.1'}
+    if extra_headers:
+        headers.update(extra_headers)
     if token:
         headers['Authorization'] = 'Bearer ' + token
     data = None
@@ -292,11 +328,18 @@ class UnifiedRouter:
         self.keyless = self.env.get('ROUTER_ALLOW_UNAUTHENTICATED_LOCALHOST') == 'true'
         self.prepaid = self.env.get('ROUTER_ENABLE_PREPAID') == 'true'
         self.confirmed_cloud = self.env.get('ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED') == 'true'
+        self.openrouter_free_confirmed = self.env.get('ROUTER_OPENROUTER_FREE_CONFIRMED') == 'true'
         self.ollama = _ollama_base(self.env.get('OLLAMA_BASE_URL') or 'http://127.0.0.1:11434')
+        self.omniroute = _omniroute_base(self.env.get('OMNIROUTE_BASE_URL') or 'http://127.0.0.1:20128/v1')
         self.deadline = _limit(self.env, 'ROUTER_REQUEST_DEADLINE_S', 75, 4, 240)
         self.cloud_timeout = _limit(self.env, 'ROUTER_CLOUD_TIMEOUT_S', 12, 4, 45)
+        self.omniroute_timeout = _limit(self.env, 'ROUTER_OMNIROUTE_TIMEOUT_S', 45, 4, 45)
         self.local_first = self.env.get('ROUTER_LOCAL_FIRST') == 'true'
         self.balance_free = self.env.get('ROUTER_BALANCE_FREE_QUOTA') == 'true'
+        self.ovh_catalog_lock = threading.Lock()
+        self.ovh_catalog_checked_at = float('-inf')
+        self.ovh_catalog_verified = None
+        self.ovh_catalog_bases = {}
         self.require_local_inventory = self.env.get('ROUTER_OLLAMA_REQUIRE_INSTALLED') == 'true'
         self.inventory_lock = threading.Lock()
         self.inventory_at = float('-inf')
@@ -362,6 +405,8 @@ class UnifiedRouter:
                 expected_key, allowed_models = ADDITIONAL_FREE[p]
                 if r.get('key_env') != expected_key or model not in allowed_models:
                     raise ValueError('Additional free provider model or key is not allowlisted')
+            if p == 'ovh' and (r.get('key_env') != 'OVH_ANONYMOUS_UNUSED' or model not in OVH_FREE_MODELS):
+                raise ValueError('OVH anonymous model is not allowlisted')
             if stage == 1 and p == 'openrouter' and not (model == 'openrouter/free' or model.endswith(':free')):
                 raise ValueError('OpenRouter free stage must use an explicitly free model')
             if stage < 3 and not model:
@@ -374,10 +419,42 @@ class UnifiedRouter:
                 r['output_price'] = _limit(self.env, prefix+'_PRICE_OUTPUT_MICRO_USD_PER_MTOK', 0, 0, 10**12)
             self.routes[id_] = r
 
+    def _ovh_catalog_allows(self, model):
+        if model not in OVH_FREE_MODELS:
+            return False
+        with self.ovh_catalog_lock:
+            now = self.mono()
+            ttl = 300 if self.ovh_catalog_verified else 30
+            if now - self.ovh_catalog_checked_at < ttl:
+                return model in (self.ovh_catalog_verified or ())
+            verified = ovh_catalog.available_free_models()
+            if not isinstance(verified, dict):
+                verified = {}
+            self.ovh_catalog_verified = frozenset(
+                candidate for candidate, base in verified.items()
+                if candidate in OVH_FREE_MODELS and base == ovh_catalog.base_url_for(candidate)
+            )
+            self.ovh_catalog_bases = {candidate: ovh_catalog.base_url_for(candidate)
+                                      for candidate in self.ovh_catalog_verified}
+            self.ovh_catalog_checked_at = self.mono()
+            return model in self.ovh_catalog_verified
+
     def _configured(self, r):
         if r['stage'] == 3 and not (self.prepaid and r['input_price'] and r['output_price']):
             return False
         provider = r['provider']
+        if provider == 'openrouter' and r['stage'] == 1 and not self.openrouter_free_confirmed:
+            return False
+        if provider == 'omniroute':
+            if self.env.get('ROUTER_OMNIROUTE_ENABLED') != 'true' or not self.env.get('OMNIROUTE_API_KEY'):
+                return False
+            if r['stage'] == 3 and r['model'].lower() == 'auto':
+                return False
+            if r['stage'] == 1 and (
+                self.env.get('ROUTER_OMNIROUTE_FREE_CONFIRMED') != 'true' or
+                r['model'] not in OMNIROUTE_FREE_MODELS
+            ):
+                return False
         if provider in QUARANTINED_PROVIDERS:
             return False
         if provider in CURRENT_FREE_MODELS:
@@ -390,10 +467,13 @@ class UnifiedRouter:
             return False
         if provider == 'ollama' and 'cloud' in r['model'].lower():
             return False
-        # Only the pinned anonymous Kilo route has its own independent opt-in.
-        # Account-based providers still require global free-entitlement confirmation.
+        # These pinned anonymous public routes have independent opt-ins; they do not
+        # unlock account-based providers or remove the public-only request gate.
         anonymous_kilo = (provider == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true')
-        if r['stage'] == 1 and provider != 'openrouter' and not (self.confirmed_cloud or anonymous_kilo):
+        anonymous_ovh = (provider == 'ovh' and self.env.get('ROUTER_OVH_ANONYMOUS_TEST_ONLY') == 'true')
+        # The pinned OmniRoute no-auth model is gated separately above; it does not
+        # need a provider-account confirmation and must not enable unrelated routes.
+        if r['stage'] == 1 and provider not in ('openrouter', 'omniroute') and not (self.confirmed_cloud or anonymous_kilo or anonymous_ovh):
             return False
         if provider in ADDITIONAL_FREE:
             if self.env.get('ROUTER_' + provider.upper() + '_FREE_ACCOUNT_CONFIRMED') != 'true':
@@ -405,7 +485,10 @@ class UnifiedRouter:
             if provider == 'cloudflare' and not re.fullmatch(r'[0-9a-fA-F]{32}', self.env.get('CLOUDFLARE_ACCOUNT_ID', '')):
                 return False
         if provider == 'ovh':
-            return self.env.get('ROUTER_OVH_ANONYMOUS_TEST_ONLY') == 'true'
+            return (anonymous_ovh and r.get('key_env') == 'OVH_ANONYMOUS_UNUSED' and
+                    r['model'] in OVH_FREE_MODELS and self._ovh_catalog_allows(r['model']))
+        if provider == 'kilo' and not kilo_catalog.is_zero_cost_available(r['model']):
+            return False
         if provider == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true':
             return bool(r['model'])
         return bool(r['model'] and (provider == 'ollama' or self.env.get(r['key_env'])))
@@ -464,7 +547,7 @@ class UnifiedRouter:
             return []
         from scripts.probe_anonymous import probe
         results = []
-        for provider, route_id in (('kilo', 'kilo-free'), ('ovh', 'ovh-oss20-free')):
+        for provider, route_id in (('kilo', 'kilo-free'), ('ovh', 'ovh-olala-free')):
             row = self.routes.get(route_id)
             if row is None or row['provider'] != provider or row['stage'] != 1:
                 continue
@@ -658,7 +741,7 @@ class UnifiedRouter:
         return self.mono() >= self.states.get(r['id'], (0, 0, 0))[1]
 
     def _discovery(self):
-        if not self.env.get('OPENROUTER_API_KEY'):
+        if not self.openrouter_free_confirmed or not self.env.get('OPENROUTER_API_KEY'):
             return ()
         # Serialize discovery separately from inference and route status.
         # Never authorize expired catalog entries.
@@ -705,7 +788,8 @@ class UnifiedRouter:
                 'key_env':'OPENROUTER_API_KEY', 'stage':1, 'cost_tier':'free'}
 
     def _dynamic_candidates(self, task):
-        if not self.dynamic_free or not self.env.get('OPENROUTER_API_KEY'):
+        if (not self.dynamic_free or not self.openrouter_free_confirmed or
+                not self.env.get('OPENROUTER_API_KEY')):
             return []
         limit = self._free_quota(self._dynamic_row('openrouter/free'))
         if not self.quota_store.snapshot([limit])[limit[0]]['eligible']:
@@ -723,14 +807,16 @@ class UnifiedRouter:
     def models(self, free_only=False, *, public_only=False, local_only=False):
         if local_only and public_only:
             raise HTTPProblem(400, 'conflicting_data_scope')
-        free_only = free_only or public_only or local_only
+        explicit_free_only = free_only or local_only
         inventory = self._local_inventory()
         items = [(i, 'route-hunter') for i in (('local',) if local_only else ALIASES)]
         items += [(r['id'], r['provider']) for r in self.routes.values()
-                  if self._configured(r) and self._inventory_allows(r, inventory) and (not free_only or r['stage'] != 3)
-                  and (public_only or r['provider'] not in PUBLIC_ONLY_PROVIDERS)
+                  if self._configured(r) and self._inventory_allows(r, inventory) and
+                  (r['stage'] != 3 or not explicit_free_only or
+                   (public_only and not free_only and r['provider'] == 'omniroute'))
+                  and (public_only or not requires_public_scope(r))
                   and (not local_only or r['stage'] == 2)]
-        if not local_only:
+        if public_only and not local_only:
             items += [(model, 'openrouter') for model in self._discovery()]
         return {'object':'list','data':[{'id':i,'object':'model','created':0,'owned_by':p} for i,p in items]}
 
@@ -743,15 +829,15 @@ class UnifiedRouter:
                 alias = 'local'
             elif alias not in self.routes or self.routes[alias]['stage'] != 2:
                 raise HTTPProblem(403, 'local_only_route_required')
-        free_only = free_only or public_only or local_only
+        free_only = free_only or local_only
         if alias in ALIASES:
-            rows = [r for r in self.routes.values() if r['provider'] != 'ovh']
+            rows = list(self.routes.values())
             # Automatic dynamic dispatch is intentionally restricted to explicitly public requests.
             if alias in ('auto','free') and public_only:
                 rows += self._dynamic_candidates(task)
         elif alias in self.routes:
             row = self.routes[alias]
-            if row['provider'] in PUBLIC_ONLY_PROVIDERS and not public_only:
+            if requires_public_scope(row) and not public_only:
                 raise HTTPProblem(403, 'public_data_attestation_required')
             rows = [row]
         elif alias.endswith(':free') and alias in self._discovery():
@@ -759,10 +845,18 @@ class UnifiedRouter:
         else:
             raise HTTPProblem(404,'model_not_found')
         with self.lock:
+            def paid_blocked(r):
+                if r['stage'] != 3:
+                    return False
+                if public_only:
+                    return not (r['provider'] == 'omniroute' and not free_only and
+                                alias not in ('free', 'local') and
+                                self.env.get('ROUTER_OMNIROUTE_ENABLED') == 'true')
+                return free_only or alias in ('free', 'local')
             rows = [r for r in rows if self._configured(r) and
-                    (public_only or r['provider'] not in PUBLIC_ONLY_PROVIDERS) and
+                    (public_only or not requires_public_scope(r)) and
                     (alias != 'local' or r['stage']==2) and
-                    (r['stage']!=3 or not (free_only or alias in ('free','local')))]
+                    not paid_blocked(r)]
             ordered = sorted(rows, key=lambda r: (0 if self.local_first and r['stage'] == 2 else r['stage'], self.states.get(r['id'], (0,0,0))[0],
                                                 rank(r, task) if self.smart_tasks else 0,
                                                 self.states.get(r['id'], (0,0,0))[2] or 2_000))
@@ -850,7 +944,7 @@ class UnifiedRouter:
     def _free_quota(self, r):
         provider = r['provider']
         # Conservative local ceilings, not a claim about upstream entitlements.
-        defaults = {'openrouter': (20, 50), 'groq': (10, 100),
+        defaults = {'openrouter': (20, 50), 'groq': (10, 100), 'omniroute': (2, 20),
                     'cerebras': (10, 100), 'google': (5, 50),
                     'kilo': (5, 30), 'sambanova': (10, 20), 'cloudflare': (5, 30), 'nvidia': (5, 25), 'ovh': (2, 30), 'zai': (5, 50), 'typhoon': (5, 40)}
         rpm, rpd = defaults.get(provider, (10, 50))
@@ -860,7 +954,7 @@ class UnifiedRouter:
                 _limit(self.env, prefix+'_RPD', rpd, 1, rpd))
 
     def chat(self, request, free_only=False, *, public_only=False, local_only=False):
-        free_only = free_only or public_only or local_only
+        free_only = free_only or local_only
         alias, payload, stream = self._payload(request)
         try:
             task = classify(payload, request.get('task_hint','auto')) if self.smart_tasks else 'general'
@@ -877,6 +971,10 @@ class UnifiedRouter:
                 with self.lock:
                     if not self._available(r):
                         continue
+                if r['provider'] == 'omniroute' and r['model'] in OMNIROUTE_FREE_MODELS:
+                    if len(json.dumps(payload['messages'], ensure_ascii=False,
+                                      separators=(',', ':')).encode('utf-8')) > 4096:
+                        continue
                 stage = r['stage']
                 circuit_id = r['provider'] + ':' + r['model'] + ':' + str(stage)
                 ticket = self.circuits.admit(circuit_id)
@@ -890,7 +988,9 @@ class UnifiedRouter:
                 if stage==3 and not self._reserve(r,payload):
                     self.circuits.abandon(circuit_id, ticket)
                     continue
-                base = self.ollama if stage==2 else BASES[r['provider']]
+                base = (self.ollama if stage == 2 else self.omniroute if r['provider'] == 'omniroute'
+                        else self.ovh_catalog_bases.get(r['model'], ovh_catalog.base_url_for(r['model']))
+                        if r['provider'] == 'ovh' else BASES[r['provider']])
                 if r['provider'] == 'cloudflare':
                     base += '/' + self.env['CLOUDFLARE_ACCOUNT_ID'] + '/ai/v1'
                 anonymous_kilo = r['provider'] == 'kilo' and self.env.get('ROUTER_KILO_ANONYMOUS_FREE') == 'true'
@@ -900,10 +1000,23 @@ class UnifiedRouter:
                 else:
                     wire_options = None
                 wire = {**payload,'model':r['model']}
+                if r['provider'] == 'kilo':
+                    wire['provider'] = {
+                        'only': ['upstage'],
+                        'data_collection': 'deny',
+                        'zdr': True,
+                        'allow_fallbacks': False,
+                        'max_price': {'prompt': 0, 'completion': 0},
+                    }
+                if r['provider'] == 'ovh':
+                    wire['reasoning_effort'] = 'low'
+                if r['provider'] == 'omniroute' and r['model'] in OMNIROUTE_FREE_MODELS:
+                    wire['max_tokens'] = min(wire['max_tokens'], 512)
                 if wire_options is not None:
                     wire['options'] = wire_options
                 if r['provider']=='openrouter' and stage==1:
-                    wire['provider']={'max_price': {'prompt':0, 'completion':0}}
+                    wire['provider']={'max_price': {'prompt':0, 'completion':0, 'request':0},
+                                      'allow_fallbacks': False}
                 local_ticket = None
                 if stage == 2 and self.resource_guard_enabled:
                     local_ticket = self.local_guard.acquire(self.inventory_sizes.get(self._local_model_id(r['model'])))
@@ -912,12 +1025,26 @@ class UnifiedRouter:
                         continue
                 start=self.mono()
                 try:
-                    status, response, retry = self.transport(base+'/chat/completions',wire,token,min(remaining, 18 if stage==2 else self.cloud_timeout if stage==1 else 9))
+                    upstream_timeout = (18 if stage == 2 else
+                                        self.omniroute_timeout if stage == 1 and r['provider'] == 'omniroute' else
+                                        self.cloud_timeout if stage == 1 else 9)
+                    args = (base+'/chat/completions', wire, token,
+                            min(remaining, upstream_timeout))
+                    if r['provider'] == 'omniroute':
+                        status, response, retry = self.transport(*args, {
+                            'X-OmniRoute-No-Cache': 'true',
+                            'x-omniroute-no-memory': 'true',
+                            'x-omniroute-no-log': 'true',
+                        })
+                    else:
+                        status, response, retry = self.transport(*args)
                 except (TimeoutError, OSError):
                     status, response, retry = 599, None, None
-                except Exception:
-                    self.circuits.abandon(circuit_id, ticket)
-                    raise
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        'Provider transport failed (%s)', type(exc).__name__
+                    )
+                    status, response, retry = 599, None, None
                 finally:
                     if local_ticket is not None:
                         self.local_guard.release(local_ticket)
@@ -1024,7 +1151,7 @@ class Handler(BaseHTTPRequestHandler):
             local_only = local_header == ['1']
             if local_only and self.headers.get_all('X-Route-Hunter-Public-Only') is not None:
                 raise HTTPProblem(400, 'conflicting_data_scope')
-            free_only=local_only or public_only or self.headers.get('X-Route-Hunter-Free-Only')=='1'
+            free_only=local_only or self.headers.get('X-Route-Hunter-Free-Only')=='1'
             if method=='GET' and self.path=='/health':
                 self._json(200,router.health())
             elif method=='GET' and self.path=='/v1/routes/status':
@@ -1083,6 +1210,11 @@ class Handler(BaseHTTPRequestHandler):
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
             return
         except (ValueError, sqlite3.Error, StateUnavailable, RecursionError):
+            self._json(503,{'error':{'message':'router_unavailable','type':'router_error','code':'router_unavailable'}})
+        except Exception as exc:
+            logging.getLogger(__name__).error(
+                'Unhandled router request failure (%s)', type(exc).__name__
+            )
             self._json(503,{'error':{'message':'router_unavailable','type':'router_error','code':'router_unavailable'}})
 
     def do_GET(self):

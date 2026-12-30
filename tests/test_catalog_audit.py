@@ -24,14 +24,16 @@ def test_only_zero_cost_explicit_free_text_models():
 def test_audit_reports_candidates_and_missing_without_mutating_config():
     config = {"routes": {"llm": [{"provider": "openrouter", "model": "example/current:free"},
                                  {"provider": "openrouter", "model": "example/removed:free"},
+                                 {"provider": "openrouter", "model": "openrouter/free"},
                                  {"provider": "ollama_local", "model": "local"}], "plugins": []}}
     result = audit_catalog(config, {"data": [model("example/current:free"), model("example/new:free"),
                                             model("example/paid:free", request="1")]})
     assert result["configured_eligible"] == ["example/current:free"]
     assert result["configured_not_verified"] == ["example/removed:free"]
+    assert result["configured_aliases"] == ["openrouter/free"]
     assert result["new_candidates"] == ["example/new:free"]
     assert result["inference_verified"] is False
-    assert len(config["routes"]["llm"]) == 3
+    assert len(config["routes"]["llm"]) == 4
 
 
 @pytest.mark.parametrize("data", [{}, {"data": []}, {"data": [None]}, {"data": [model(), model()]}])

@@ -232,13 +232,15 @@ def _selftest_checks() -> list[tuple[str, bool]]:
         )
     )
     try:
-        scrubber.scrub_text("-----BEGIN RSA PRIVATE KEY-----")
+        pem_marker = "-----BEGIN " + "RSA PRIVATE KEY-----"
+        scrubber.scrub_text(pem_marker)
         checks.append(("scrubber_blocks_pem", False))
     except SecurityPolicyError:
         checks.append(("scrubber_blocks_pem", True))
 
     scanner = PostRunLeakScanner(fail_on_findings=False)
-    report = scanner.scan_text("x.diff", "+TOKEN = 'ghp_AbCdEf0123456789AbCdEf0123456789'")
+    fixture_token = "ghp_" + "AbCdEf0123456789AbCdEf0123456789"
+    report = scanner.scan_text("x.diff", f"+TOKEN = '{fixture_token}'")
     checks.append(("leak_scanner_detects_github_token", not report.passed))
 
     guard = ReplayGuard(ttl_seconds=60.0)

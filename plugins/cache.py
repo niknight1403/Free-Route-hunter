@@ -74,6 +74,7 @@ class LocalResponseCache:
         expires_at = now + ttl
         payload_json = json.dumps(data, ensure_ascii=False, default=str)
         with self._connect() as connection:
+            connection.execute("DELETE FROM response_cache WHERE expires_at <= ?", (now,))
             connection.execute(
                 """INSERT INTO response_cache(cache_key, route_id, payload_json, created_at, expires_at, hits)
                 VALUES (?, ?, ?, ?, ?, 0)

@@ -1,9 +1,11 @@
 # Free Route Hunter
 [![CI](https://github.com/niknight1403/Free-Route-hunter/actions/workflows/ci.yml/badge.svg)](https://github.com/niknight1403/Free-Route-hunter/actions/workflows/ci.yml)
 ![Free Only](https://img.shields.io/badge/policy-STRICT__FREE__ONLY-brightgreen)
-![Catalog 2026-11-29](https://img.shields.io/badge/catalog-2026--11--29-blue)
+![Catalog 2026-12-30](https://img.shields.io/badge/catalog-2026--12--30-blue)
 
 Ein Python-Runner für kostenlose Routenketten mit Failover, SQLite-TTL-Cache, JSON-Ausgabeprüfung und lokalem Telemetrie-Scoring.
+
+Die optionale React-/Supabase-Web-App benötigt eine eigene Supabase-Konfiguration. Sie verwendet echte Konto-Sessions, private RLS-Daten und eine abgesicherte Probe-Function; siehe [`webapp/SUPABASE_SECURITY.md`](webapp/SUPABASE_SECURITY.md).
 
 ## Schnellstart
 
@@ -18,11 +20,11 @@ python -m pytest -q
 python scripts/validate_routes.py
 ```
 
-OpenRouter ist optional und benötigt `OPENROUTER_API_KEY` in der lokalen Umgebung. Der Runner verwendet ausschließlich `openrouter/free` oder explizit mit `:free` markierte Modelle.
+OpenRouter ist optional. Stage-1-Free-Routen benötigen zusätzlich zur API-Umgebung `ROUTER_OPENROUTER_FREE_CONFIRMED=true` und pro Anfrage `X-Route-Hunter-Public-Only: 1`. OpenRouter-Free-Dokumentation und Terms widersprechen sich bei der Guthabenpflicht; deshalb bleiben Nullpreisgrenzen und der Ausschluss kostenpflichtiger Provider-Fallbacks aktiv, und die Route ist standardmäßig gesperrt.
 
 ## CI & Katalog-Pflege
 
-- **CI:** `.github/workflows/ci.yml` + `catalog-refresh.yml` (manuell im Web-UI importieren – App-Token blockiert `workflows`-Push, siehe `MANUAL_WORKFLOW_INSTALL.md`). Lokal läuft dieselbe Prüfung als `pre-push` Hook (`python scripts/validate_routes.py && unittest`).
+- **CI:** `.github/workflows/ci.yml` + `.github/workflows/free-catalog-refresh.yml` (manuell im Web-UI importieren – App-Token blockiert `workflows`-Push, siehe `MANUAL_WORKFLOW_INSTALL.md`). Lokal laufen Validierung und Tests mit `make validate && make test`.
 - **Dependabot:** `.github/dependabot.yml` (pip weekly).
 - **Katalog-Freshness:** `scripts/validate_routes.py` warnt bei `catalog_checked_at >30d`; `scripts/catalog_refresh.py` erzeugt `ISSUE_catalog_refresh.md` und kann als Cron laufen.
 
@@ -32,7 +34,7 @@ OpenRouter ist optional und benötigt `OPENROUTER_API_KEY` in der lokalen Umgebu
 - `python scripts/catalog_refresh.py --catalog-file catalog.json`: derselbe Audit für zuvor bezogene Metadaten.
 - `python route_hunter_runner.py "Fasse die Literatur zusammen" --chain scholarly_research_chain --api-params '{"query":"machine learning","rows":3,"select":"DOI,title"}'`: öffentliche Crossref-Metadaten mit kostenloser LLM-Synthese. Externe Dienste bleiben kontingentabhängig; keine kostenpflichtige Crossref-Option.
 
-Der Katalogaudit ist keine authentifizierte Inferenzprüfung. Neue Kandidaten werden nicht automatisch freigeschaltet. Das vollständige Katalog-Prüfdatum bleibt bis zum bestätigten vollständigen Abgleich unverändert.
+Der Katalogaudit bestätigt öffentliche Modellmetadaten, nicht authentifizierte Inferenz. Neue Kandidaten werden nicht automatisch freigeschaltet. `openrouter/free` ist ein dynamischer Aggregator-Alias und wird getrennt von konkreten Modell-IDs ausgewiesen.
 
 ## Route-Sicherheit
 
@@ -47,8 +49,9 @@ Der Katalogaudit ist keine authentifizierte Inferenzprüfung. Neue Kandidaten we
 
 `python route_hunter_runner.py --serve` startet das zentrale Routing für
 Agentforge2 und BYOK-Frontends. Die [Anleitung](docs/unified-routing.md)
-enthält den sicheren lokalen Start, Compose, LiteLLM, den Free-only-Header und
-die ausdrücklich zu aktivierende Prepaid-Reserve. Die bestehenden CLI-Ketten
+enthält den sicheren lokalen Start, Compose, LiteLLM, das optionale OmniRoute-
+Gateway, den Free-only-Header und die ausdrücklich zu aktivierende Prepaid-Reserve.
+Die bestehenden CLI-Ketten
 bleiben strikt kostenlos und verwenden keine Prepaid-Routen.
 
 ## Projektübergreifender Capability-Sync
@@ -60,46 +63,40 @@ bleiben strikt kostenlos und verwenden keine Prepaid-Routen.
 ## Built-in tools (HTTP)
 Authenticated `GET /v1/tools` lists the versioned allowlist. `POST /v1/tools/execute` accepts `{"tool":"json_check","arguments":{"text":"{}"}}` or `context_chunk` with bounded text and chunk settings. These are stateless, zero-provider-cost operations. No arbitrary code, file access, external schema references, shell, dynamic installation or network requests. The existing `/v1/capabilities` schema remains unchanged for older clients. A successful tool call is separate from LLM availability.
 
-## Independent free fallback providers (2.2.0)
+## Free provider routes: current review (2026-12-30)
 
-The OpenAI-compatible Unified Router (`/v1/chat/completions`, model `free`, `auto` with free-only header) supports five additional routes across three provider accounts. Legacy CLI chains remain unchanged. No new provider is active by default. Keep prepaid off, confirm each account really has a hard free limit/no payment method and set the matching confirmation flag plus credential. The existing global cloud confirmation is still required. Never turn on a confirmation for a paid account.
+Only Kilo and OVH remain catalog-backed independent cloud candidates in this review. The catalog establishes listed model IDs and price metadata, not a user's account entitlement or successful live inference. Both routes are disabled by default and require per-request `X-Route-Hunter-Public-Only: 1`; no paid fallback is allowed. Existing OpenRouter CLI routes remain `gated_terms_review` because its official free-variant guide and API Terms conflict about whether credits are required.
 
-- Kilo: `kilo-auto/free` ([documentation](https://kilo.ai/docs/gateway/models-and-providers)). Explicit free model only. Auto Free may log prompts for improvement; enable `ROUTER_KILO_PUBLIC_PROMPTS_ONLY=true` only on a dedicated router handling public/non-confidential data. This is operator attestation, not automatic data classification.
-- SambaNova: `gpt-oss-120b` and `Meta-Llama-3.3-70B-Instruct` ([limits](https://docs.sambanova.ai/docs/en/models/rate-limits)). Free-tier account without payment method; confirm current model entitlement and usage terms for development before enabling.
-- Cloudflare Workers AI: `@cf/openai/gpt-oss-20b` and `@cf/mistralai/mistral-small-3.1-24b-instruct` ([pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/), [API](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/)). Workers Free plan only, 10,000 shared neurons/day; token plus 32-hex account ID required. Check current model eligibility; paid plan can bill overage and must not be used.
+- **Kilo:** fixed model `upstage/solar-mini-4-5-free`. The [official catalog](https://api.kilo.ai/api/openrouter/models) lists zero prompt, completion and request prices, text input/output, and only the Upstage provider. FRH verifies the exact record and sends `only=upstage`, `data_collection=deny`, `zdr=true`, zero-price caps and `allow_fallbacks=false`. The model metadata indicates prompts may be used for training, so route only public, non-confidential data. Account use requires the provider, public-prompt and global cloud confirmations; the documented anonymous mode needs `ROUTER_KILO_ANONYMOUS_FREE=true` and sends no Kilo credential. FRH's local cap is 5 RPM/30 RPD before safety margin, not a Kilo entitlement; the upstream account/IP limits still apply. See [Kilo gateway docs](https://kilo.ai/docs/gateway/models-and-providers).
+- **OVHcloud:** exact catalog IDs `Olala-v1.0-mini-7A1B`, `Olala-v1.0-summarise` and `Olala-v1.0-translate`. The [official catalog](https://catalog.endpoints.ai.ovh.net/rest/v1/models_v2) must freshly confirm availability, `live` status, zero input/output prices, a pinned endpoint host and the documented anonymous limit of 2 requests/minute/IP/model. `ROUTER_OVH_ANONYMOUS_TEST_ONLY=true` is required; no provider credential is sent. The router adds a shared local cap of 2 RPM/30 RPD before safety margin. Catalog eligibility is not an inference test; no successful OVH inference was established in this review, and a known 429 cooldown must be respected.
 
-Provider-local ceilings are deliberately conservative (Kilo 5 RPM/30 RPD, SambaNova 10/20, Cloudflare 5/30, with existing safety margin). Models within a provider share the quota/cooldown. These are local request ceilings, not upstream entitlements or a neuron/token budget. Actual free limits and billing settings must be confirmed at the provider. The pinned endpoints and model/key allowlist prevent arbitrary model or endpoint injection. Existing response contract validation and circuit breaker apply. No authenticated inference was performed during documentation review. Run live acceptance with your own keys before deployment.
-
-Kilo anonymous mode: on a dedicated public-data router only, set `ROUTER_KILO_ANONYMOUS_FREE=true` in addition to the existing global, provider and public-prompt confirmations. The gateway supports anonymous free-model requests, subject to upstream IP limits ([authentication](https://kilo.ai/docs/gateway/authentication)). No Kilo credential is required or transmitted in this mode. Do not rotate IPs or accounts to bypass upstream limits. Cloudflare requests use its documented reject-if-busy option to preserve fallback responsiveness.
+Groq, Cerebras, Google, SambaNova, Cloudflare Workers AI, NVIDIA, Z.ai and Typhoon remain quarantined from dispatch: current public evidence does not establish a durable, compatible zero-cost entitlement under the applicable terms, or the exact route eligibility is unresolved. Do not use expiring trials or paid credits as free capacity. Provider caps and cooldowns are shared across models where configured, and are local safeguards rather than provider guarantees.
 
 ## Two-pass gateway acceptance
 
-Set `FREE_ROUTE_HUNTER_BASE_URL` and `FREE_ROUTE_HUNTER_API_KEY` in the server environment and run `python -m scripts.verify_gateway`. Two authenticated HTTP passes verify catalog revision, tools, free-tier inference and route headers. `--tools-only` deliberately omits inference. Use `--route kilo-free --route cloudflare-oss-free` to additionally require both named routes to pass twice; only configured, explicitly free cloud routes from the local catalog can be selected. A missing route, quota failure or invalid completion fails acceptance. The script prints no credentials or provider replies. CI loopback tests do not establish live upstream availability.
+Set `FREE_ROUTE_HUNTER_BASE_URL` and `FREE_ROUTE_HUNTER_API_KEY` in the server environment and run `python -m scripts.verify_gateway`. Two authenticated HTTP passes verify catalog revision, tools, route headers and—unless `--tools-only` is set—live inference. `--tools-only` deliberately omits inference. `--route kilo-free` can require that exact route to pass twice when its key or anonymous mode is configured and its current catalog/quota permits a public synthetic request. A missing route, quota failure or invalid completion fails acceptance. The script prints no credentials or provider replies; CI loopback tests do not establish live upstream availability.
 
-### Additional development and quota-saving routes
+### Local-first and quota-aware routing
 
-- NVIDIA NIM Developer API: `openai/gpt-oss-120b`, `meta/llama-3.3-70b-instruct`, `qwen/qwen3-coder-480b-a35b-instruct` via the pinned `https://integrate.api.nvidia.com/v1` endpoint. [Developer catalog](https://build.nvidia.com/openai/gpt-oss-120b). Set `NVIDIA_API_KEY`, `ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED=true` and `ROUTER_NVIDIA_DEVELOPMENT_ONLY=true` only for an authorized development/testing instance with a confirmed no-billing entitlement, and the existing global confirmation. Preview availability is not a permanent or production entitlement. Local conservative shared limit: 5 RPM / 25 RPD before safety margin; not a provider quota guarantee.
-- Cloudflare GPT-OSS 120B: `@cf/openai/gpt-oss-120b`; shares the existing Cloudflare quota. [API compatibility](https://developers.cloudflare.com/workers-ai/changelog/).
 - `ROUTER_LOCAL_FIRST=true` prioritizes the existing private Ollama routes before cloud providers for automatic aliases; default remains cloud-first. Only installed local models should be configured, never Ollama cloud model tags. Local compute/electricity is not necessarily free.
 - `ROUTER_CLOUD_TIMEOUT_S` (4–45, default 12) gives slower reasoning models a better chance to answer; overall request deadline is unchanged. Individual calls cannot exceed the remaining deadline. New provider availability requires authenticated live acceptance.
-
-Not included as automatic free external routes: OpenCode free chat (officially restricted to OpenCode clients), Mistral Free (no inference API allowance), Hugging Face Inference Providers (paid credits/plan required for free accounts), and LLM7 (current free entitlement not sufficiently confirmed). Respect all provider terms and quotas.
+`ROUTER_BALANCE_FREE_QUOTA=true` (see below) can spread eligible traffic across available free provider groups, but it cannot raise provider limits. OpenCode free chat is restricted to OpenCode clients, Mistral Free has no inference API allowance, and Hugging Face Inference Providers require paid credits/plan for free accounts; none is an automatic FRH route.
 
 ## Free route readiness and quota diagnostics
 
 Authenticated `GET /v1/routes/status` shows configured free/local routes, local eligibility, per-provider rolling RPM and RPD ceilings/remaining attempts (including the existing 15% safety reserve), persisted provider cooldowns, and the most recent response-contract outcome since process start. It never makes upstream requests, returns no credentials, and excludes prepaid routes. It is not a live health probe: configured/eligible is not proof of working inference, and local Ollama may be unreachable. Use `scripts.verify_gateway` for actual live acceptance. A free provider's HTTP 401/402 now pauses that provider for 15 minutes across models and processes; HTTP 403/451 still stops the request to respect explicit restrictions. Local quotas are not provider entitlements.
 
-## Anonymous evaluation routes (OVH and Kilo)
+## Anonymous evaluation route behavior
 
-OVHcloud documents anonymous AI Endpoints testing at 2 RPM per IP per model ([official guide](https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started)). The three pinned evaluation IDs are `ovh-oss20-free`, `ovh-oss120-free` and `ovh-llama-free`. They are disabled by default, excluded from automatic aliases, and require global cloud confirmation plus `ROUTER_OVH_FREE_ACCOUNT_CONFIRMED=true` and `ROUTER_OVH_ANONYMOUS_TEST_ONLY=true`. These flags attest that the operator is using the anonymous test entitlement, not a production or paid account. No OVH credential is ever sent, even if set. The shared local cap of 2 RPM/30 RPD before safety margin is conservative across all three models. Use only explicit non-confidential test requests; not a production entitlement. The Kilo endpoint is updated to the documented `https://ai-gateway.kilo.ai/api/v1`.
+OVHcloud's three exact `Olala-v1.0-*` model IDs and the 2 RPM/IP/model anonymous limit are described above. Every request also performs a fail-closed read-only catalog preflight; it never treats a catalog match as proof of successful inference. `ROUTER_OVH_ANONYMOUS_TEST_ONLY=true` is the opt-in, and the route is limited to public-only requests. No OVH credential is transmitted, even if one is configured. Kilo uses a separate exact model and catalog check; its optional anonymous mode also stays public-only and must not rotate IPs or accounts to bypass upstream limits.
 
 For an explicit, real anonymous upstream test with a fixed public synthetic prompt, run `python -m scripts.probe_anonymous --provider kilo` or `--provider ovh`. It performs one request with no credentials, no redirects and no retry, reports only status and contract evidence, and fails if inference is not verified. Do not schedule aggressive probes or bypass provider limits. This is separate from the authenticated gateway acceptance checks.
 
 ### Anonymous live smoke workflow
 
-The `Anonymous provider live smoke` workflow runs once when the initial smoke PR is opened and can subsequently be invoked manually from Actions. It runs one fixed public greeting per provider on a GitHub-hosted Ubuntu runner without credentials or repository contents in the prompt. Matrix jobs fail on non-200 or invalid inference; ordinary Router CI remains separate. It does not enable any provider or prove that Render itself can reach the endpoint. The Kilo URL follows the dedicated [Gateway API documentation](https://kilo.ai/docs/gateway/authentication), rather than the marketing example.
+The `Anonymous provider live smoke` workflow runs one fixed public greeting per provider on a GitHub-hosted Ubuntu runner without credentials or repository contents in the prompt. Matrix jobs fail on non-200 or invalid inference; ordinary Router CI remains separate. It does not enable a provider or prove that Render can reach the endpoint. A workflow result is time-specific and must be checked afresh before claiming live availability. The Kilo URL follows the dedicated [Gateway API documentation](https://kilo.ai/docs/gateway/authentication), rather than the marketing example.
 
-The second smoke attempt uses a bounded 256-token Kilo response budget (64 for OVH) and reports structural evidence only: choice count, allowlisted finish reason, text/reasoning presence and error flag. No response contents are printed. The initial workflow returned HTTP 200 with valid OVH inference, while Kilo HTTP 200 failed the unchanged response contract (run 49359786836). On the dedicated initial smoke branch, relevant code changes trigger a fresh test; other PRs do not send provider requests.
+Smoke checks use bounded output budgets and report structural evidence only: choice count, allowlisted finish reason, text/reasoning presence and error flag. No response contents are printed. A prior run returned valid OVH inference while a Kilo HTTP 200 failed the response contract; that historical result is not current proof of either route's availability. Do not repeat a probe during an active provider cooldown.
 
 ### Production-host public startup probe
 
@@ -115,7 +112,7 @@ The pinned anonymous Kilo route can be enabled without globally attesting other 
 
 ## 2.3 capability expansion
 
-- Z.AI: `glm-4.7-flash` and `glm-4.5-flash` only ([pricing](https://docs.z.ai/guides/overview/pricing)); do not use the paid GLM-5.3-Flash. Typhoon: `typhoon-v2.5-30b-a3b-instruct` and `typhoon-v2.1-12b-instruct` ([free tier and limits](https://docs.opentyphoon.ai/en/), [data use](https://docs.opentyphoon.ai/en/faq/)). Both require provider-specific free-account flags, global free-account confirmation, keys and per-request public-only attestation. No live verification yet. Cerebras is quarantined because [current pricing](https://www.cerebras.ai/pricing) describes an expiring trial, not a standing free tier. Existing route ID is retained for compatibility but cannot dispatch.
+Z.ai and Typhoon route IDs remain in the compatibility catalog but are quarantined from dispatch: Z.ai's public pricing names free models while its documented chat endpoint's accepted-model list does not establish those exact IDs ([pricing](https://docs.z.ai/guides/overview/pricing), [chat API](https://docs.z.ai/api-reference/llm/chat-completion)); Typhoon's hosted API describes “light usage” without a durable numeric entitlement, and its terms restrict sensitive data and permit broad use of inputs ([rate limits](https://docs.opentyphoon.ai/en/rate-limits/), [terms](https://opentyphoon.ai/tac), [privacy](https://opentyphoon.ai/privacy)). Cerebras is also quarantined: its [pricing](https://inference-docs.cerebras.ai/support/pricing) describes a payment-method-backed, expiring promotional credit rather than a standing free tier. None of these route IDs is an automatic fallback.
 - Optional local lightweight coder models: `ollama-coder-tiny` and `ollama-coder-light`, only when `ROUTER_OLLAMA_EXTRA_MODELS=true`. Install models in the local Ollama host. Never configure a paid/cloud Ollama backend.
 - LiteLLM 1.113.4 optional overlay: `docker compose -f compose.yaml -f compose.litellm.yaml up -d`. Supply separate master keys. Only routes through Free Route Hunter, no direct provider models, no paid fallback. It does not forward the public-only opt-in by default; use the gateway directly for public-only providers. Local-only port 4000, offline metadata mode. Not deployed on the small Render instance.
 - GPU host: `docker compose -f compose.yaml -f compose.gpu.yaml up -d` on an existing NVIDIA host with the NVIDIA Container Toolkit, then `docker compose -f compose.yaml -f compose.gpu.yaml exec ollama ollama pull qwen2.5-coder:0.5b` (also pull 1.5b/7b as needed). No GPU provisioning; hardware/electricity/hosting are not inherently free. Model inference does not incur API fees.
@@ -127,7 +124,7 @@ The optional local-integration CI runs real LiteLLM HTTP inference through FRH t
 
 ## 2.3.1 current-model and quota scheduling update
 
-Groq's old Llama 3.1 8B default was shut down for free/developer accounts in August 2026 ([deprecations](https://console.groq.com/docs/deprecations)). `groq-free` now defaults to GPT-OSS 20B; GPT-OSS 120B and Qwen 3.8 27B are additional pinned alternatives. Google defaults to Gemini 3.5 Flash-Lite, with Gemini 3.8 Flash as another route ([pricing](https://ai.google.dev/gemini-api/docs/pricing)). Existing supported explicit Google overrides are retained; retired/unknown model overrides or unexpected key names cannot dispatch. Google free-tier content may be used for product improvement, so all Google routes now require the explicit public-only header. Do not send private source code via these routes. The documented free tiers require account entitlement; no keys or paid plans are enabled here.
+The current review keeps Groq and Google quarantined from dispatch. Groq's public API pricing does not establish a durable zero-cost entitlement for these models ([models](https://console.groq.com/docs/models), [billing](https://console.groq.com/docs/billing-faqs)). Google's pricing page lists a zero-priced Free Tier, but its terms and data-use policy require separate entitlement and privacy review; those listings alone do not authorize an FRH route for this deployment ([pricing](https://ai.google.dev/gemini-api/docs/pricing), [terms](https://ai.google.dev/gemini-api/terms), [data-use policy](https://ai.google.dev/gemini-api/docs/logs-policy)). Provider model IDs in the configuration are compatibility metadata, not a claim of availability or permission to dispatch.
 
 Set `ROUTER_BALANCE_FREE_QUOTA=true` for optional quota-aware alias scheduling. Providers with exhausted rolling allowance or cooldown are filtered, and remaining free providers are ranked by remaining daily/minute quota fractions. Different provider groups are tried before additional models sharing a quota. Explicit route IDs, local-first ordering, atomic reservation, privacy policy and paid-stage restrictions are unchanged. This distributes available quota; it cannot increase upstream allowances or guarantee continuous inference.
 
@@ -141,7 +138,7 @@ For confidential source code, set `model: local` or send `X-Route-Hunter-Local-O
 
 Five optional local definitions: `ollama-qwen3-tiny` (qwen3:0.6b), `ollama-qwen3-light` (qwen3:1.7b), `ollama-qwen3-4b`, `ollama-gemma3-light` (gemma3:1b), `ollama-deepseek-light` (deepseek-r1:1.5b). Enable `ROUTER_OLLAMA_EXTRA_MODELS=true` only after pulling the models appropriate to your machine. Model definitions do not certify installed models or successful inference. See https://ollama.com/library/qwen3, https://ollama.com/library/gemma3 and https://ollama.com/library/deepseek-r1.
 
-Provider review 2026-12-15: GitHub Models inference is retired (https://docs.github.com/en/github-models); Mistral Free mode does not include API usage (https://docs.mistral.ai/admin/billing-usage/usage-limits/); OpenCode free-tier chat models require OpenCode itself (https://opencode.ai/docs/console/models/). None is added as a free gateway route. Do not impersonate a client or bypass service restrictions.
+Provider review 2026-12-30: GitHub Models inference is retired (https://docs.github.com/en/github-models); Mistral Free mode does not include API usage (https://docs.mistral.ai/admin/billing-usage/usage-limits/); OpenCode free-tier chat models require OpenCode itself (https://opencode.ai/docs/console/models/). None is added as a free gateway route. Do not impersonate a client or bypass service restrictions.
 
 ## 2.3.3 installed Ollama inventory
 
@@ -171,7 +168,7 @@ With `ROUTER_DYNAMIC_FREE_FALLBACK=true`, authenticated `auto`/`free` requests c
 
 - `GET /v1/mesh/capabilities` (authenticated, offline): engine version, modes, limits and policy. Never probes an upstream provider.
 - `POST /v1/mesh/execute` (authenticated, free scope required): `{"mode": "cascade"|"fan_out_map_reduce", "prompt": "...", "dry_run": false, "capability": null, "max_tokens": 256}`. `dry_run: true` returns only the ranked plan and makes no upstream call.
-- Scope: stage-1 cloud-free routes only. Local Ollama and prepaid routes stay outside the mesh. Public-only providers (Kilo, OVH, Z.AI, Typhoon, Google) enter only with `X-Route-Hunter-Public-Only: 1` and are then marked `untrusted_quarantine`, so OmniMesh scrubs the outbound payload.
+- Scope: stage-1 cloud-free routes only. Local Ollama and prepaid routes stay outside the mesh. A public-only request must carry `X-Route-Hunter-Public-Only: 1`; OmniMesh scrubs untrusted route payloads but does not override provider quarantine, account gates or route eligibility.
 - Credentials never reach the mesh: mesh routes carry no `api_key_env`, and the router injects provider keys inside its own transport.
 - Bounds: `ROUTER_OMNIMESH_MAX_PARALLEL` (1-4, default 2), `ROUTER_OMNIMESH_MAX_FANOUT` (1-4, default 2), `ROUTER_OMNIMESH_CHUNK_CHARS` (200-2000, default 800), prompt at most 20,000 characters, at most three routes per bundle. A fan-out whose chunk count exceeds the limit is rejected with `413 mesh_fanout_too_large`; a local-only request is rejected with `403 mesh_local_scope_unsupported`.
 - Default is off: without `ROUTER_OMNIMESH_ENABLED=true` the endpoint answers `403 mesh_disabled`. The villa tools token cannot execute mesh bundles. Mesh results are orchestration evidence only, not proof of live provider inference.

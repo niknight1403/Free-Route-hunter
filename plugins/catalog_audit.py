@@ -61,12 +61,15 @@ def audit_catalog(config, catalog):
         if eligible(model):
             listed[model_id] = model
     configured = {r["model"] for r in config["routes"]["llm"] if r.get("provider") == "openrouter"}
+    configured_aliases = configured & {"openrouter/free"}
+    configured_models = configured - configured_aliases
     return {
         "source": CATALOG_URL,
         "catalog_only": True,
         "inference_verified": False,
-        "configured_eligible": sorted(configured & listed.keys()),
-        "configured_not_verified": sorted(configured - listed.keys()),
-        "new_candidates": sorted(listed.keys() - configured),
+        "configured_eligible": sorted(configured_models & listed.keys()),
+        "configured_not_verified": sorted(configured_models - listed.keys()),
+        "configured_aliases": sorted(configured_aliases),
+        "new_candidates": sorted(listed.keys() - configured_models),
         "configured_route_counts": {kind: len(routes) for kind, routes in config["routes"].items()},
     }

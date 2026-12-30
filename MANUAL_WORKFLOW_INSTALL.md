@@ -2,7 +2,7 @@
 
 GitHub App-Token hat keine `workflows` Permission – Workflows müssen manuell installiert werden:
 
-1. Im Web-UI: `.github/workflows/ci.yml` + `.github/workflows/catalog-refresh.yml` erstellen (Inhalt aus lokalem Checkout).
+1. Im Web-UI: `.github/workflows/ci.yml` + `.github/workflows/free-catalog-refresh.yml` erstellen (Inhalt aus lokalem Checkout).
 2. Alternativ: `gh` mit PAT (Scope `workflows`) oder Owner-Push:
    ```
    gh auth login  # PAT mit workflows

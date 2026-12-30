@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import tempfile
+import sqlite3
 import unittest
 from pathlib import Path
 
-from plugins.cache import lookup_or_store
+from plugins.cache import LocalResponseCache, lookup_or_store
 from plugins.chunker import fit_context_window, split_text
 from plugins.json_validator import validate_and_repair
 
@@ -29,6 +30,20 @@ class PluginTests(unittest.TestCase):
             self.assertTrue(stored["stored"])
             self.assertTrue(found["hit"])
             self.assertEqual(found["data"], {"answer": 42})
+
+    def test_cache_write_purges_all_expired_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = str(Path(directory) / "cache.db")
+            cache = LocalResponseCache(db_path)
+            cache.set("expired", {"answer": "old"})
+            with sqlite3.connect(db_path) as connection:
+                connection.execute("UPDATE response_cache SET expires_at = 0")
+            cache.set("current", {"answer": "new"})
+            with sqlite3.connect(db_path) as connection:
+                rows = connection.execute(
+                    "SELECT cache_key FROM response_cache ORDER BY cache_key"
+                ).fetchall()
+            self.assertEqual(rows, [("current",)])
 
     def test_context_helpers(self) -> None:
         self.assertEqual(split_text("alpha beta gamma", 8), ["alpha", "beta", "gamma"])

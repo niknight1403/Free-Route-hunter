@@ -28,12 +28,18 @@ def make(tmp_path, env, transport, config=CONFIG):
                          env=env, transport=transport)
 
 
+@pytest.fixture(autouse=True)
+def mock_public_model_catalogs(monkeypatch):
+    from plugins import kilo_catalog, ovh_catalog
+    monkeypatch.setattr(kilo_catalog, 'is_zero_cost_available',
+                        lambda model=kilo_catalog.MODEL: model == kilo_catalog.MODEL)
+    monkeypatch.setattr(ovh_catalog, 'available_free_models',
+                        lambda timeout=4.0: {model: ovh_catalog.base_url_for(model)
+                                             for model in ovh_catalog.MODEL_DETAILS})
+
+
 @pytest.mark.parametrize('route,provider,key', [
     ('kilo-free', 'kilo', 'KILO_API_KEY'),
-    ('sambanova-oss-free', 'sambanova', 'SAMBANOVA_API_KEY'),
-    ('sambanova-llama-free', 'sambanova', 'SAMBANOVA_API_KEY'),
-    ('cloudflare-oss-free', 'cloudflare', 'CLOUDFLARE_API_TOKEN'),
-    ('cloudflare-mistral-free', 'cloudflare', 'CLOUDFLARE_API_TOKEN'),
 ])
 def test_pinned_routes(tmp_path, route, provider, key):
     calls = []
@@ -48,6 +54,9 @@ def test_pinned_routes(tmp_path, route, provider, key):
     assert 'base_url' not in calls[0][1]
     assert evidence['costTier'] == 'free'
     assert calls[0][1]['model'] == r.routes[route]['model']
+    if provider == 'kilo':
+        assert calls[0][1]['provider'] == {'only': ['upstage'], 'data_collection': 'deny',
+            'zdr': True, 'allow_fallbacks': False, 'max_price': {'prompt': 0, 'completion': 0}}
 
 
 @pytest.mark.parametrize('flag', ['ROUTER_KILO_PUBLIC_PROMPTS_ONLY', 'ROUTER_KILO_FREE_ACCOUNT_CONFIRMED',
@@ -66,15 +75,16 @@ def test_shared_cooldown_and_cross_provider_fallback(tmp_path):
     calls = []
     def upstream(url, body, token, timeout):
         calls.append(url)
-        if url.startswith(BASES['kilo']) or url.startswith(BASES['sambanova']):
+        if url.startswith(BASES['kilo']):
             return 429, None, '120'
         return 200, REPLY, None
-    r = make(tmp_path, ENV, upstream)
-    assert r.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'cloudflare'
+    env = {**ENV, 'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true'}
+    r = make(tmp_path, env, upstream)
+    assert r.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'ovh'
+    assert len(calls) == 2
+    r2 = make(tmp_path, env, upstream)
+    assert r2.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'ovh'
     assert len(calls) == 3
-    r2 = make(tmp_path, ENV, upstream)
-    assert r2.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'cloudflare'
-    assert len(calls) == 4
 
 
 def test_reject_unlisted_model_or_wrong_key(tmp_path):
@@ -104,12 +114,11 @@ def test_anonymous_kilo_never_sends_credentials(tmp_path):
 
 def test_cloudflare_reject_if_busy(tmp_path):
     calls = []
-    def upstream(url, body, token, timeout):
-        calls.append(body)
-        return 200, REPLY, None
-    r = make(tmp_path, ENV, upstream)
-    r.chat({**PAYLOAD, 'model': 'cloudflare-oss-free', 'options': {'rejectIfBusy': False}}, free_only=True)
-    assert calls[0]['options'] == {'rejectIfBusy': True}
+    r = make(tmp_path, ENV, lambda *args: calls.append(args) or (200, REPLY, None))
+    assert not r._configured(r.routes['cloudflare-oss-free'])
+    with pytest.raises(HTTPProblem, match='no_eligible_route'):
+        r.chat({**PAYLOAD, 'model': 'cloudflare-oss-free'}, free_only=True, public_only=True)
+    assert calls == []
 
 
 def test_acceptance_rejects_paid_or_tools_only_selection():
@@ -125,16 +134,13 @@ def test_acceptance_rejects_paid_or_tools_only_selection():
     ('nvidia-qwen-coder-free','qwen/qwen3-coder-480b-a35b-instruct')])
 def test_nvidia_development_only_pinned_route(tmp_path, route, model):
     calls = []
-    def upstream(url, body, token, timeout):
-        calls.append((url, body, token, timeout))
-        return 200, REPLY, None
     env = {**ENV, 'NVIDIA_API_KEY': 'fixture-nvidia', 'ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED': 'true',
            'ROUTER_NVIDIA_DEVELOPMENT_ONLY': 'true'}
-    r = make(tmp_path, env, upstream)
-    assert r.chat({**PAYLOAD, 'model': route}, free_only=True)[1]['provider'] == 'nvidia'
-    assert calls[0][0] == 'https://integrate.api.nvidia.com/v1/chat/completions'
-    assert calls[0][1]['model'] == model and calls[0][2] == 'fixture-nvidia'
-    assert 0 < calls[0][3] <= 12
+    r = make(tmp_path, env, lambda *args: calls.append(args) or (200, REPLY, None))
+    assert not r._configured(r.routes[route])
+    with pytest.raises(HTTPProblem, match='no_eligible_route'):
+        r.chat({**PAYLOAD, 'model': route}, free_only=True, public_only=True)
+    assert calls == [] and r.routes[route]['model'] == model
     for flag in ('ROUTER_NVIDIA_DEVELOPMENT_ONLY', 'ROUTER_NVIDIA_FREE_ACCOUNT_CONFIRMED'):
         disabled = make(tmp_path, {**env, flag: 'false'}, lambda *_: pytest.fail('disabled provider'))
         assert not disabled._configured(disabled.routes[route])
@@ -153,7 +159,7 @@ def test_local_first_preserves_cloud_quota(tmp_path):
 def test_cloudflare_120b_shares_provider_quota(tmp_path):
     r = make(tmp_path, ENV, lambda *_: (200, REPLY, None))
     assert r._free_quota(r.routes['cloudflare-oss120-free']) == r._free_quota(r.routes['cloudflare-oss-free'])
-    assert r.chat({**PAYLOAD, 'model': 'cloudflare-oss120-free'}, free_only=True)[1]['provider'] == 'cloudflare'
+    assert not r._configured(r.routes['cloudflare-oss120-free'])
 
 
 @pytest.mark.parametrize('status', [401, 402])
@@ -161,19 +167,19 @@ def test_provider_account_failure_skips_other_models(tmp_path, status):
     calls = []
     def upstream(url, body, token, timeout):
         calls.append(url)
-        if url.startswith(BASES['sambanova']):
+        if url.startswith(BASES['kilo']):
             return status, None, None
         return 200, REPLY, None
-    env = {**ENV, 'KILO_API_KEY': '', 'ROUTER_KILO_ANONYMOUS_FREE': 'false'}
+    env = {**ENV, 'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true'}
     r = make(tmp_path, env, upstream)
-    assert r.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'cloudflare'
+    assert r.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'ovh'
     assert len(calls) == 2
     r2 = make(tmp_path, env, upstream)
-    assert r2.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'cloudflare'
+    assert r2.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'ovh'
     assert len(calls) == 3
     status_data = r2.route_status()
-    samba = next(p for p in status_data['providers'] if p['provider'] == 'sambanova')
-    assert samba['cooldownSeconds'] > 0 and not samba['eligible']
+    kilo = next(p for p in status_data['providers'] if p['provider'] == 'kilo')
+    assert kilo['cooldownSeconds'] > 0 and not kilo['eligible']
     assert not status_data['liveProbePerformed']
 
 
@@ -200,13 +206,14 @@ def test_route_status_real_http_auth_and_no_secret(tmp_path):
                 raw = response.read().decode()
                 data = json.loads(raw)
             assert not calls and 'fixture-' not in raw and 'route-status-test-key' not in raw
-            assert len(data['providers']) == 11
+            assert len(data['providers']) == 12
+            assert any(row['provider'] == 'omniroute' for row in data['providers'])
             assert all(row['lastObserved'] is None for row in data['routes'])
             assert all(row['costTier'] == 'free' for row in data['routes'])
-            r.chat({**PAYLOAD, 'model': 'sambanova-oss-free'}, free_only=True)
+            r.chat({**PAYLOAD, 'model': 'kilo-free'}, free_only=True, public_only=True)
             with urllib.request.urlopen(req, timeout=3) as response:
                 data = json.load(response)
-            row = next(row for row in data['routes'] if row['id'] == 'sambanova-oss-free')
+            row = next(row for row in data['routes'] if row['id'] == 'kilo-free')
             assert row['lastObserved']['success'] is True
             assert len(calls) == 1
         finally:
@@ -214,27 +221,108 @@ def test_route_status_real_http_auth_and_no_secret(tmp_path):
             t.join(timeout=3)
 
 
-@pytest.mark.parametrize('route,model', [('ovh-oss20-free','gpt-oss-20b'),
-    ('ovh-oss120-free','gpt-oss-120b'), ('ovh-llama-free','Meta-Llama-3_3-70B-Instruct')])
-def test_ovh_is_keyless_explicit_only(tmp_path, route, model):
+def test_ovh_exact_model_is_zero_catalog_gated_and_public_only(tmp_path, monkeypatch):
+    from plugins import ovh_catalog
+    monkeypatch.setattr(ovh_catalog, 'available_free_models',
+                        lambda timeout=4.0: {model: ovh_catalog.base_url_for(model)
+                                             for model in ovh_catalog.MODEL_DETAILS})
     calls = []
     def upstream(url, body, token, timeout):
         calls.append((url, body, token))
         return 200, REPLY, None
-    env = {**ENV, 'ROUTER_OVH_FREE_ACCOUNT_CONFIRMED': 'true', 'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true',
+    env = {**ENV, 'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true',
            'OVH_ANONYMOUS_UNUSED': 'fixture-must-not-send', 'OVH_API_KEY': 'fixture-must-not-send'}
     r = make(tmp_path, env, upstream)
+    route = 'ovh-olala-free'
     assert not any(row['provider'] == 'ovh' for row in r._candidates('free', True))
+    assert not {'ovh-oss20-free', 'ovh-oss120-free', 'ovh-llama-free'} & set(r.routes)
+    with pytest.raises(HTTPProblem) as denied:
+        r.chat({**PAYLOAD, 'model': route}, free_only=True)
+    assert denied.value.status == 403 and not calls
     assert r.chat({**PAYLOAD, 'model': route}, free_only=True, public_only=True)[1]['provider'] == 'ovh'
     assert calls[0][0] == 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions'
+    assert calls[0][1]['model'] == ovh_catalog.API_MODEL and calls[0][2] == ''
+    assert calls[0][1]['reasoning_effort'] == 'low'
+
+
+def test_ovh_catalog_failure_fails_closed(tmp_path, monkeypatch):
+    from plugins import ovh_catalog
+    monkeypatch.setattr(ovh_catalog, 'available_free_models', lambda timeout=4.0: {})
+    calls = []
+    r = make(tmp_path, {**ENV, 'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true'},
+             lambda *args: calls.append(args) or (200, REPLY, None))
+    assert not r._configured(r.routes['ovh-olala-free'])
+    with pytest.raises(HTTPProblem, match='no_eligible_route'):
+        r.chat({**PAYLOAD, 'model': 'ovh-olala-free'}, free_only=True, public_only=True)
+    assert calls == []
+
+
+def test_ovh_catalog_parser_requires_zero_prices_and_exact_anonymous_limit():
+    from plugins.ovh_catalog import MODEL_DETAILS, record_is_verified_free
+    for model, details in MODEL_DETAILS.items():
+        record = {'id':details['catalog_id'],'name':model,'available':True,'metadata':{
+            'model_base_url':details['route_base_url'],'usage_information':{
+                'status':'live','statuses':['live'],
+                'pricing':[{'price_unit':'million_input_tokens','price':0,'price_usd':0},
+                           {'price_unit':'million_output_tokens','price':0,'price_usd':0}],
+                'rate_limit':{'rate_limit_api_anonymous':[{'rate_limit_unit':'req/m','rate_limit_value':2}]}}}}
+        assert record_is_verified_free(record)
+    record = {'id':'olala-v1-0-mini-7a1b','name':'Olala-v1.0-mini-7A1B','available':True,'metadata':{
+        'model_base_url':'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1','usage_information':{
+            'status':'live','statuses':['live'],
+            'pricing':[{'price_unit':'million_input_tokens','price':0,'price_usd':0},
+                       {'price_unit':'million_output_tokens','price':0,'price_usd':0}],
+            'rate_limit':{'rate_limit_api_anonymous':[{'rate_limit_unit':'req/m','rate_limit_value':2}]}}}}
+    assert record_is_verified_free(record)
+    paid = copy.deepcopy(record)
+    paid['metadata']['usage_information']['pricing'][0]['price'] = 0.01
+    assert not record_is_verified_free(paid)
+    changed_limit = copy.deepcopy(record)
+    changed_limit['metadata']['usage_information']['rate_limit']['rate_limit_api_anonymous'][0]['rate_limit_value'] = 3
+    assert not record_is_verified_free(changed_limit)
+
+
+@pytest.mark.parametrize('route,model', [
+    ('ovh-olala-summarise-free', 'Olala-v1.0-summarise'),
+    ('ovh-olala-translate-free', 'Olala-v1.0-translate'),
+])
+def test_additional_ovh_routes_are_fixed_public_and_use_their_official_hosts(tmp_path, route, model):
+    from plugins import ovh_catalog
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return 200, REPLY, None
+    r = make(tmp_path, {'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true'}, upstream)
+    with pytest.raises(HTTPProblem) as denied:
+        r.chat({**PAYLOAD, 'model': route}, free_only=True)
+    assert denied.value.status == 403 and not calls
+    assert r.chat({**PAYLOAD, 'model': route}, free_only=True, public_only=True)[1]['provider'] == 'ovh'
+    assert calls[0][0] == ovh_catalog.base_url_for(model) + '/chat/completions'
     assert calls[0][1]['model'] == model and calls[0][2] == ''
-    for flag in ('ROUTER_OVH_FREE_ACCOUNT_CONFIRMED', 'ROUTER_OVH_ANONYMOUS_TEST_ONLY'):
-        disabled = make(tmp_path, {**env, flag: 'false'}, upstream)
-        assert not disabled._configured(disabled.routes[route])
+
+
+def test_free_quota_failure_falls_through_to_ovh_public_route(tmp_path, monkeypatch):
+    from plugins import ovh_catalog
+    monkeypatch.setattr(ovh_catalog, 'available_free_models',
+                        lambda timeout=4.0: {model: ovh_catalog.base_url_for(model)
+                                             for model in ovh_catalog.MODEL_DETAILS})
+    calls = []
+    def upstream(url, body, token, timeout):
+        calls.append((url, body, token))
+        return (200, REPLY, None) if url.startswith(BASES['ovh']) else (429, None, '30')
+    r = make(tmp_path, {**ENV, 'ROUTER_OVH_ANONYMOUS_TEST_ONLY':'true'}, upstream)
+    _, evidence, _ = r.chat(PAYLOAD, free_only=True, public_only=True)
+    assert evidence['provider'] == 'ovh'
+    providers = [provider for provider, base in BASES.items() if any(url.startswith(base) for url, _, _ in calls)]
+    assert {'kilo','ovh'} <= set(providers)
+    assert calls[-1][0].startswith(BASES['ovh']) and calls[-1][2] == ''
 
 
 def test_anonymous_probe_uses_fixed_public_input(monkeypatch):
     from scripts import probe_anonymous
+    from plugins import kilo_catalog
+    monkeypatch.setattr(probe_anonymous.ovh_catalog, 'is_zero_cost_available', lambda: True)
+    monkeypatch.setattr(kilo_catalog, 'is_zero_cost_available', lambda model=kilo_catalog.MODEL: True)
     calls = []
     def upstream(url, body, token, timeout):
         calls.append((url, body, token))
@@ -243,7 +331,10 @@ def test_anonymous_probe_uses_fixed_public_input(monkeypatch):
     assert probe_anonymous.probe('kilo')['inferenceVerified'] is True
     assert calls[0][0] == 'https://ai-gateway.kilo.ai/api/v1/chat/completions'
     assert calls[0][2] == ''
-    assert calls[0][1]['messages'] == [{'role': 'user', 'content': 'Reply with a short greeting.'}]
+    assert calls[0][1]['model'] == 'upstage/solar-mini-4-5-free'
+    assert calls[0][1]['provider']['only'] == ['upstage']
+    assert calls[0][1]['provider']['max_price'] == {'prompt': 0, 'completion': 0}
+    assert calls[0][1]['messages'] == [{'role': 'user', 'content': 'Reply with the single word OK and no explanation.'}]
     monkeypatch.setattr(probe_anonymous, 'http_json', lambda *_: (429, None, None))
     assert not probe_anonymous.probe('ovh')['inferenceVerified']
 
@@ -260,7 +351,9 @@ def test_probe_shape_does_not_expose_provider_text():
     assert response_shape({'choices': [{'finish_reason': secret}]})['finishReason'] is None
 
 
-def test_production_public_probe_is_opt_in_and_restart_bounded(tmp_path):
+def test_production_public_probe_is_opt_in_and_restart_bounded(tmp_path, monkeypatch):
+    from plugins import ovh_catalog
+    monkeypatch.setattr(ovh_catalog, 'is_zero_cost_available', lambda: True)
     calls = []
     def upstream(url, body, token, timeout):
         calls.append((url, body, token))
@@ -272,10 +365,10 @@ def test_production_public_probe_is_opt_in_and_restart_bounded(tmp_path):
     r = make(tmp_path, env, upstream)
     results = r.run_startup_public_probes()
     assert len(results) == 2 and all(x['inferenceVerified'] for x in results)
-    assert all(not x[2] and x[1]['messages'] == [{'role': 'user', 'content': 'Reply with a short greeting.'}]
+    assert all(not x[2] and x[1]['messages'] == [{'role': 'user', 'content': 'Reply with the single word OK and no explanation.'}]
                for x in calls)
     assert not r._configured(r.routes['kilo-free'])
-    assert not r._configured(r.routes['ovh-oss20-free'])
+    assert not r._configured(r.routes['ovh-olala-free'])
     assert len(r.route_status()['startupPublicProbes']) == 2
     assert all(row['lastObserved'] is None for row in r.route_status()['routes'])
     restarted = make(tmp_path, env, upstream)
@@ -284,7 +377,9 @@ def test_production_public_probe_is_opt_in_and_restart_bounded(tmp_path):
     assert len(calls) == 2
 
 
-def test_production_probe_honors_shared_cooldown(tmp_path):
+def test_production_probe_honors_shared_cooldown(tmp_path, monkeypatch):
+    from plugins import ovh_catalog
+    monkeypatch.setattr(ovh_catalog, 'is_zero_cost_available', lambda: True)
     calls = []
     def upstream(url, body, token, timeout):
         calls.append(url)
@@ -296,26 +391,29 @@ def test_production_probe_honors_shared_cooldown(tmp_path):
     assert len(calls) == 2
 
 
-def test_public_routes_require_explicit_request_attestation(tmp_path):
+def test_public_routes_require_explicit_request_attestation(tmp_path, monkeypatch):
+    from plugins import ovh_catalog
+    monkeypatch.setattr(ovh_catalog, 'is_zero_cost_available', lambda: True)
     calls = []
     def upstream(url, body, token, timeout):
         calls.append((url, body, token))
         return 200, REPLY, None
     env = {**ENV, 'ROUTER_KILO_ANONYMOUS_FREE': 'true',
-           'ROUTER_OVH_FREE_ACCOUNT_CONFIRMED': 'true', 'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true'}
+           'ROUTER_OVH_ANONYMOUS_TEST_ONLY': 'true'}
     r = make(tmp_path, env, upstream)
-    for route in ('kilo-free', 'ovh-oss20-free'):
+    for route in ('kilo-free', 'ovh-olala-free'):
         with pytest.raises(HTTPProblem) as err:
             r.chat({**PAYLOAD, 'model': route})
         assert err.value.status == 403
     assert not calls
     assert not any(row['provider'] in ('kilo','ovh') for row in r._candidates('auto', False))
     assert any(row['provider'] == 'kilo' for row in r._candidates('free', True, public_only=True))
-    assert not any(row['provider'] == 'ovh' for row in r._candidates('free', True, public_only=True))
+    assert any(row['provider'] == 'ovh' for row in r._candidates('free', True, public_only=True))
     assert 'kilo-free' not in {m['id'] for m in r.models()['data']}
     assert 'kilo-free' in {m['id'] for m in r.models(public_only=True)['data']}
     assert r.chat({**PAYLOAD, 'model':'kilo-free'}, public_only=True)[1]['provider'] == 'kilo'
-    assert len(calls) == 1 and calls[0][2] == ''
+    assert r.chat({**PAYLOAD, 'model':'ovh-olala-free'}, public_only=True)[1]['provider'] == 'ovh'
+    assert len(calls) == 2 and all(call[2] == '' for call in calls)
 
 
 def test_http_public_attestation_cannot_be_set_in_payload(tmp_path):
@@ -406,10 +504,9 @@ def test_new_public_cloud_routes(tmp_path,route,provider,key):
     with pytest.raises(HTTPProblem) as denied:
         r.chat({**PAYLOAD,'model':route})
     assert denied.value.status==403 and not calls
-    assert r.chat({**PAYLOAD,'model':route},public_only=True)[1]['provider']==provider
-    assert calls[0][0]==BASES[provider]+'/chat/completions'
-    assert calls[0][2]=='fixture'
-    assert calls[0][1]['model']==r.routes[route]['model']
+    with pytest.raises(HTTPProblem, match='no_eligible_route'):
+        r.chat({**PAYLOAD,'model':route},public_only=True)
+    assert not r._configured(r.routes[route]) and calls == []
 
 def test_trial_quarantine_and_optional_local_models(tmp_path):
     r=make(tmp_path,{'CEREBRAS_API_KEY':'fixture','ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':'true'},
@@ -434,12 +531,10 @@ def test_current_models_and_google_public_policy(tmp_path,route,provider,model):
         return 200,REPLY,None
     env={'ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED':'true',provider.upper()+'_API_KEY':'fixture'}
     r=make(tmp_path,env,upstream)
-    if provider=='google':
-        with pytest.raises(HTTPProblem) as denied:
-            r.chat({**PAYLOAD,'model':route})
-        assert denied.value.status==403 and not calls
-    assert r.chat({**PAYLOAD,'model':route},public_only=True)[1]['provider']==provider
-    assert calls[0][1]['model']==model
+    with pytest.raises(HTTPProblem, match='no_eligible_route'):
+        r.chat({**PAYLOAD,'model':route},public_only=True)
+    assert not r._configured(r.routes[route]) and not calls
+    assert r.routes[route]['model'] == model
 
 def test_obsolete_groq_model_never_dispatches(tmp_path):
     cfg=copy.deepcopy(CONFIG)
@@ -449,15 +544,14 @@ def test_obsolete_groq_model_never_dispatches(tmp_path):
     assert not r._configured(r.routes['groq-free'])
 
 def test_quota_balancing_spreads_provider_groups(tmp_path):
-    env={**ENV,'ROUTER_BALANCE_FREE_QUOTA':'true'}
+    env={**ENV,'ROUTER_BALANCE_FREE_QUOTA':'true','ROUTER_OVH_ANONYMOUS_TEST_ONLY':'true'}
     r=make(tmp_path,env,lambda *_:(200,REPLY,None))
     assert r.quota_store.reserve('provider:kilo',5,30)
     cloud=[x for x in r._candidates('free',True,public_only=True) if x['stage']==1]
-    assert cloud[0]['provider']=='sambanova'
-    assert len({x['provider'] for x in cloud[:3]})==3
-    r.quota_store.cooldown('provider:sambanova',300)
-    assert not any(x['provider']=='sambanova' for x in r._candidates('free',True,public_only=True))
-    assert r._candidates('sambanova-oss-free',True)[0]['provider']=='sambanova'
+    assert {x['provider'] for x in cloud} == {'kilo','ovh'}
+    r.quota_store.cooldown('provider:kilo',300)
+    assert not any(x['provider']=='kilo' for x in r._candidates('free',True,public_only=True))
+    assert not r._candidates('sambanova-oss-free',True,public_only=True)
     assert not any(x['provider']=='kilo' for x in r._candidates('free',True))
 
 

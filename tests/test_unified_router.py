@@ -9,7 +9,7 @@ import pytest
 from jsonschema import validate
 
 from route_hunter_runner import _resolve_env_placeholders
-from unified_router import BASES, Budget, HTTPProblem, RouterHTTPServer, UnifiedRouter, valid_completion
+from unified_router import BASES, Budget, HTTPProblem, RouterHTTPServer, UnifiedRouter, _omniroute_base, _retry_after, http_json, valid_completion
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'routes.json').read_text())
@@ -36,18 +36,24 @@ def test_free_cloud_rate_limit_then_local_then_explicit_prepaid(tmp_path,monkeyp
     calls=[]
     def upstream(url, body, token, timeout):
         calls.append((url,token,body['model']))
-        return (429,None,'30') if url.startswith(BASES['openrouter']) else (
-            (503,None,None) if url.startswith('http://127.0.0.1') else (200,REPLY,None))
-    r=router(tmp_path,monkeypatch,{**BILLING,'OPENROUTER_API_KEY':'cloud-fixture'},upstream)
-    value,evidence,_=r.chat(PAYLOAD)
-    assert value==REPLY and evidence['stage']==3 and evidence['costTier']=='prepaid_payg'
-    assert [x[0] for x in calls]==[BASES['openrouter']+'/chat/completions',
-        'http://127.0.0.1:11434/v1/chat/completions','http://127.0.0.1:11434/v1/chat/completions',
-        BASES['nanogpt']+'/chat/completions']
-    assert [x[1] for x in calls]==['cloud-fixture','','','unit-fixture']
+        if url.startswith(BASES['openrouter']):
+            return 429,None,'30'
+        if url.startswith('http://127.0.0.1'):
+            return 503,None,None
+        return 200,REPLY,None
+    env={**BILLING,'OPENROUTER_API_KEY':'cloud-fixture',
+         'ROUTER_OPENROUTER_FREE_CONFIRMED':'true'}
+    r=router(tmp_path,monkeypatch,env,upstream)
     with pytest.raises(HTTPProblem,match='no_eligible_route'):
-        r.chat(PAYLOAD)  # all free cooldowns; second prepaid admission exceeds daily budget
-    assert len(calls)==4
+        r.chat(PAYLOAD,free_only=True,public_only=True)
+    assert calls and all(x[0].startswith(BASES['openrouter']) or x[0].startswith('http://127.0.0.1') for x in calls)
+    assert all(x[1] in ('cloud-fixture','') for x in calls)
+    value,evidence,_=r.chat({**PAYLOAD,'model':'nanogpt-prepaid'})
+    assert value==REPLY and evidence['stage']==3 and evidence['costTier']=='prepaid_payg'
+    assert calls[-1][0]==BASES['nanogpt']+'/chat/completions' and calls[-1][1]=='unit-fixture'
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat(PAYLOAD,free_only=True,public_only=True)
+    assert calls[-1][0]==BASES['nanogpt']+'/chat/completions'
     assert r.health()['activeRoute']['provider']=='nanogpt'
 
 
@@ -63,6 +69,18 @@ def test_never_use_paid_for_free_or_private_request(tmp_path,monkeypatch,alias,f
     assert not any(u.startswith(BASES['nanogpt']) for u in urls)
     if alias=='local':
         assert all(u.startswith('http://127.0.0.1') for u in urls)
+
+
+def test_retry_after_accepts_http_dates_and_bounds_values():
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=180), usegmt=True)
+    past = format_datetime(datetime.now(timezone.utc) - timedelta(seconds=5), usegmt=True)
+    assert 170 <= _retry_after(future) <= 180
+    assert _retry_after(past) == 0
+    assert _retry_after('30') == 30
+    assert _retry_after('99999') == 3600
+    assert _retry_after('not-an-http-date') == 0
 
 
 def test_no_paid_default_and_unconfirmed_cloud_is_ineligible(tmp_path,monkeypatch):
@@ -89,9 +107,10 @@ def test_discovery_accepts_only_free_text_and_cache(tmp_path,monkeypatch):
               ('vendor/plain','0','0','text'),('vendor/audio:free','0','0','audio'),
               ('vendor/tiny-charge:free','0','1e-400','text')]
         return 200,{'data':[dict(id=m,pricing=dict(prompt=p,completion=c),architecture=dict(output_modalities=[a])) for m,p,c,a in rows]},None
-    r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'cloud-fixture'},upstream)
+    r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'cloud-fixture',
+        'ROUTER_OPENROUTER_FREE_CONFIRMED':'true'},upstream)
     for _ in range(2):
-        names=[m['id'] for m in r.models(True)['data']]
+        names=[m['id'] for m in r.models(True,public_only=True)['data']]
         assert 'vendor/free:free' in names and not any('paid' in x or 'plain' in x or 'audio' in x or 'tiny-charge' in x for x in names)
     assert len(calls)==1
 
@@ -169,6 +188,42 @@ def test_keyless_bind_explicitly_loopback_only(tmp_path,monkeypatch):
         RouterHTTPServer(('0.0.0.0',0),r)
 
 
+def test_provider_exception_returns_generic_http_error_without_details(tmp_path, monkeypatch):
+    calls = []
+    def upstream(*_):
+        calls.append(True)
+        raise RuntimeError("provider-secret-payload")
+    key = "unit-router-key-1234567890"
+    env = {"MASTER_ROUTER_KEY": key, "OPENROUTER_API_KEY": "unit-fixture",
+           "ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED": "true"}
+    r = router(tmp_path, monkeypatch, env, upstream)
+    with RouterHTTPServer(("127.0.0.1", 0), r) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            body = json.dumps(PAYLOAD).encode()
+            headers = {
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "X-Route-Hunter-Free-Only": "1",
+            }
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+                data=body,
+                headers=headers,
+            )
+            with pytest.raises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request, timeout=3)
+            response = error.value.read().decode()
+            assert error.value.code == 503
+            assert "no_eligible_route" in response
+            assert "provider-secret-payload" not in response
+            assert calls
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+
 @pytest.mark.parametrize('route_id,provider,prefix,key_name',[
     ('openrouter-prepaid','openrouter','OPENROUTER_PAID','OPENROUTER_API_KEY'),
     ('nanogpt-prepaid','nanogpt','NANOGPT','NANOGPT_API_KEY'),
@@ -205,11 +260,11 @@ def test_free_provider_cooldown_shared_across_http_router_instances(tmp_path, mo
         if url.startswith(BASES['openrouter']):
             return 429, None, '120'
         return 200, REPLY, None
-    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    env = {'OPENROUTER_API_KEY':'unit-fixture','ROUTER_OPENROUTER_FREE_CONFIRMED':'true'}
     first = router(tmp_path, monkeypatch, env, upstream)
     second = router(tmp_path, monkeypatch, env, upstream)
-    assert first.chat(PAYLOAD, free_only=True)[1]['local']
-    assert second.chat(PAYLOAD, free_only=True)[1]['local']
+    assert first.chat(PAYLOAD, free_only=True, public_only=True)[1]['local']
+    assert second.chat(PAYLOAD, free_only=True, public_only=True)[1]['local']
     assert sum(url.startswith(BASES['openrouter']) for url in calls) == 1
     assert not second.quota_store.reserve('provider:openrouter', 20, 50)
 
@@ -219,11 +274,12 @@ def test_free_rpd_budget_survives_router_restart(tmp_path, monkeypatch):
     def upstream(url, body, token, timeout):
         calls.append(url)
         return 200, REPLY, None
-    env = {'OPENROUTER_API_KEY':'unit-fixture', 'ROUTER_OPENROUTER_RPD':'2'}
+    env = {'OPENROUTER_API_KEY':'unit-fixture', 'ROUTER_OPENROUTER_RPD':'2',
+           'ROUTER_OPENROUTER_FREE_CONFIRMED':'true'}
     first = router(tmp_path, monkeypatch, env, upstream)
-    assert first.chat(PAYLOAD, free_only=True)[1]['provider'] == 'openrouter'
+    assert first.chat(PAYLOAD, free_only=True, public_only=True)[1]['provider'] == 'openrouter'
     second = router(tmp_path, monkeypatch, env, upstream)
-    assert second.chat(PAYLOAD, free_only=True)[1]['local']
+    assert second.chat(PAYLOAD, free_only=True, public_only=True)[1]['local']
     assert sum(url.startswith(BASES['openrouter']) for url in calls) == 1
 
 
@@ -238,7 +294,7 @@ def test_discovery_persists_and_expired_catalog_fails_closed(tmp_path, monkeypat
             {'id':'vendor/extra-charge:free','pricing':{'prompt':'0','completion':'0','request':'0.01'},
              'architecture':{'output_modalities':['text']}},
         ]}, None
-    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    env = {'OPENROUTER_API_KEY':'unit-fixture','ROUTER_OPENROUTER_FREE_CONFIRMED':'true'}
     first = router(tmp_path, monkeypatch, env, upstream)
     assert first._discovery() == ('vendor/verified:free',)
     second = router(tmp_path, monkeypatch, env, upstream)
@@ -249,12 +305,12 @@ def test_discovery_persists_and_expired_catalog_fails_closed(tmp_path, monkeypat
     third = router(tmp_path, monkeypatch, env, lambda *_: (503, None, None))
     assert third._discovery() == ()
     with pytest.raises(HTTPProblem, match='model_not_found'):
-        third.chat({**PAYLOAD, 'model':'vendor/verified:free'}, free_only=True)
+        third.chat({**PAYLOAD, 'model':'vendor/verified:free'}, free_only=True, public_only=True)
 
 
 def test_discovery_successful_empty_catalog_removes_previous_models(tmp_path, monkeypatch):
     import sqlite3
-    env = {'OPENROUTER_API_KEY':'unit-fixture'}
+    env = {'OPENROUTER_API_KEY':'unit-fixture','ROUTER_OPENROUTER_FREE_CONFIRMED':'true'}
     initial = {'data':[{'id':'vendor/retired:free','pricing':{'prompt':'0','completion':'0'},
                        'architecture':{'output_modalities':['text']}}]}
     first = router(tmp_path, monkeypatch, env, lambda *_: (200, initial, None))
@@ -282,8 +338,9 @@ def test_quality_invalid_json_fails_over(tmp_path, monkeypatch):
         if not url.startswith(BASES['openrouter']):
             reply['choices'][0]['message']['content'] = '{"ok":true}'
         return 200, reply, None
-    r = router(tmp_path, monkeypatch, {'OPENROUTER_API_KEY':'unit-fixture'}, upstream)
-    result, evidence, _ = r.chat({**PAYLOAD,'response_format':{'type':'json_object'}}, free_only=True)
+    r = router(tmp_path, monkeypatch, {'OPENROUTER_API_KEY':'unit-fixture',
+        'ROUTER_OPENROUTER_FREE_CONFIRMED':'true'}, upstream)
+    result, evidence, _ = r.chat({**PAYLOAD,'response_format':{'type':'json_object'}}, free_only=True, public_only=True)
     assert evidence['local'] and len(calls) == 2
     assert json.loads(result['choices'][0]['message']['content']) == {'ok':True}
 
@@ -365,7 +422,7 @@ def test_named_route_acceptance_rejects_wrong_route_same_provider(tmp_path, monk
     from unified_router import Handler
     key = "test-router-key-1234567890"
     env = {"MASTER_ROUTER_KEY": key, "OPENROUTER_API_KEY": "fixture",
-           "ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED": "true"}
+           "ROUTER_OPENROUTER_FREE_CONFIRMED": "true"}
     def upstream(url, body, token, timeout):
         return 200, REPLY, None
     r = router(tmp_path, monkeypatch, env, upstream)
@@ -426,13 +483,15 @@ def test_public_dynamic_fallback_shares_quota_and_preserves_privacy(tmp_path,mon
             return 200,{'data':[_catalog_entry('vendor/coder:free'),
                                 _catalog_entry('vendor/paid:free','0.001')]},None
         if url.startswith(BASES['openrouter']):
-            assert body['provider']['max_price']=={'prompt':0,'completion':0}
+            assert body['provider']['max_price']=={'prompt':0,'completion':0,'request':0}
+            assert body['provider']['allow_fallbacks'] is False
             if body['model']=='openrouter/free':
                 return 503,None,None
             assert body['model']=='vendor/coder:free'
             return 200,REPLY,None
         return 503,None,None
-    env={'OPENROUTER_API_KEY':'fixture','ROUTER_DYNAMIC_FREE_FALLBACK':'true',
+    env={'OPENROUTER_API_KEY':'fixture','ROUTER_OPENROUTER_FREE_CONFIRMED':'true',
+         'ROUTER_DYNAMIC_FREE_FALLBACK':'true',
          'ROUTER_BALANCE_FREE_QUOTA':'true','ROUTER_SMART_TASKS':'true'}
     r=router(tmp_path,monkeypatch,env,upstream)
     assert 'vendor/coder:free' not in {x['id'] for x in r._candidates('free',True)}
@@ -457,6 +516,7 @@ def test_dynamic_fallback_never_bypasses_provider_rate_limit(tmp_path,monkeypatc
             return 429,None,'120'
         return 503,None,None
     r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'fixture',
+        'ROUTER_OPENROUTER_FREE_CONFIRMED':'true',
         'ROUTER_DYNAMIC_FREE_FALLBACK':'true','ROUTER_BALANCE_FREE_QUOTA':'true'},upstream)
     with pytest.raises(HTTPProblem,match='no_eligible_route'):
         r.chat(PAYLOAD,public_only=True)
@@ -470,6 +530,7 @@ def test_dynamic_catalog_duplicate_prices_fail_closed(tmp_path,monkeypatch):
         return 200,{'data':[_catalog_entry('vendor/coder:free'),
                             _catalog_entry('vendor/coder:free','1')]},None
     r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'fixture',
+         'ROUTER_OPENROUTER_FREE_CONFIRMED':'true',
          'ROUTER_DYNAMIC_FREE_FALLBACK':'true'},upstream)
     assert r._dynamic_candidates('coding')==[]
     assert r._discovery()==()
@@ -477,6 +538,178 @@ def test_dynamic_catalog_duplicate_prices_fail_closed(tmp_path,monkeypatch):
 def test_dynamic_fallback_limit_and_task_rank(tmp_path,monkeypatch):
     rows=[_catalog_entry('vendor/a:free'),_catalog_entry('vendor/z-coder:free'),
           _catalog_entry('vendor/b:free')]
-    r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'fixture','ROUTER_DYNAMIC_FREE_FALLBACK':'true',
+    r=router(tmp_path,monkeypatch,{'OPENROUTER_API_KEY':'fixture',
+        'ROUTER_OPENROUTER_FREE_CONFIRMED':'true','ROUTER_DYNAMIC_FREE_FALLBACK':'true',
         'ROUTER_DYNAMIC_FREE_LIMIT':'1','ROUTER_SMART_TASKS':'true'},lambda *_:(200,{'data':rows},None))
     assert [x['id'] for x in r._dynamic_candidates('coding')]==['vendor/z-coder:free']
+
+
+@pytest.mark.parametrize('url', [
+    'http://localhost:20128/v1',
+    'http://omniroute:20128/v1',
+    'http://10.0.0.4:20128/v1',
+    'https://gateway.example/v1',
+])
+def test_omniroute_base_accepts_private_http_or_public_https(url):
+    assert _omniroute_base(url).endswith('/v1')
+
+
+@pytest.mark.parametrize('url', [
+    'http://gateway.example/v1',
+    'http://8.8.8.8/v1',
+    'http://127.0.0.1/v1?target=elsewhere',
+    'http://user:pass@127.0.0.1/v1',
+    'http://127.0.0.1/v2',
+])
+def test_omniroute_base_rejects_public_plaintext_and_unsafe_urls(url):
+    with pytest.raises(ValueError):
+        _omniroute_base(url)
+
+
+def test_omniroute_requires_separate_opt_in_and_fixed_model(tmp_path,monkeypatch):
+    base_env = {
+        'ROUTER_ENABLE_PREPAID':'true',
+        'ROUTER_DAILY_BUDGET_MICRO_USD':'2200',
+        'OMNIROUTE_API_KEY':'omni-fixture',
+        'OMNIROUTE_PRICE_INPUT_MICRO_USD_PER_MTOK':'1000000',
+        'OMNIROUTE_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'1000000',
+    }
+    monkeypatch.setenv('OMNIROUTE_MODEL','vendor/fixed-model')
+    r = router(tmp_path,monkeypatch,base_env,lambda *_: pytest.fail('disabled route must not call upstream'))
+    assert not r._configured(r.routes['omniroute-prepaid'])
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat({**PAYLOAD,'model':'omniroute-prepaid'},public_only=True)
+
+    monkeypatch.setenv('OMNIROUTE_MODEL','auto')
+    enabled = router(tmp_path,monkeypatch,{**base_env,'ROUTER_OMNIROUTE_ENABLED':'true'},
+                     lambda *_: pytest.fail('auto model must stay ineligible'))
+    assert not enabled._configured(enabled.routes['omniroute-prepaid'])
+
+
+def test_omniroute_requires_public_attestation_and_uses_existing_prepaid_budget(tmp_path,monkeypatch):
+    monkeypatch.setenv('OMNIROUTE_MODEL','vendor/fixed-model')
+    calls=[]
+    def upstream(url,body,key,timeout,headers=None):
+        calls.append((url,body,key,headers))
+        return 200,REPLY,None
+    env={
+        'ROUTER_OMNIROUTE_ENABLED':'true',
+        'ROUTER_ENABLE_PREPAID':'true',
+        'ROUTER_DAILY_BUDGET_MICRO_USD':'2200',
+        'OMNIROUTE_API_KEY':'omni-fixture',
+        'OMNIROUTE_BASE_URL':'https://gateway.example/v1',
+        'OMNIROUTE_PRICE_INPUT_MICRO_USD_PER_MTOK':'1000000',
+        'OMNIROUTE_PRICE_OUTPUT_MICRO_USD_PER_MTOK':'1000000',
+    }
+    r=router(tmp_path,monkeypatch,env,upstream)
+    assert 'omniroute-prepaid' not in [item['id'] for item in r.models()['data']]
+    assert 'omniroute-prepaid' in [item['id'] for item in r.models(public_only=True)['data']]
+    with pytest.raises(HTTPProblem,match='public_data_attestation_required'):
+        r.chat({**PAYLOAD,'model':'omniroute-prepaid'})
+    assert calls == []
+
+    _,evidence,_=r.chat({**PAYLOAD,'model':'omniroute-prepaid'},public_only=True)
+    assert evidence['provider']=='omniroute' and evidence['stage']==3
+    assert evidence['costTier']=='prepaid_payg'
+    assert calls[0][0]=='https://gateway.example/v1/chat/completions'
+    assert calls[0][1]['model']=='vendor/fixed-model'
+    assert calls[0][2]=='omni-fixture'
+    assert calls[0][3]=={
+        'X-OmniRoute-No-Cache':'true',
+        'x-omniroute-no-memory':'true',
+        'x-omniroute-no-log':'true',
+    }
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat({**PAYLOAD,'model':'omniroute-prepaid'},public_only=True,free_only=True)
+    assert len(calls)==1
+
+
+@pytest.mark.parametrize('env', [
+    {'ROUTER_OMNIROUTE_ENABLED':'true','OMNIROUTE_API_KEY':'gateway-fixture'},
+    {'ROUTER_OMNIROUTE_FREE_CONFIRMED':'true','OMNIROUTE_API_KEY':'gateway-fixture'},
+    {'ROUTER_OMNIROUTE_ENABLED':'true','ROUTER_OMNIROUTE_FREE_CONFIRMED':'true'},
+])
+def test_omniroute_free_route_requires_both_opt_ins_and_gateway_key(tmp_path,monkeypatch,env):
+    calls=[]
+    r=router(tmp_path,monkeypatch,env,lambda *args:(calls.append(args) or (200,REPLY,None)))
+    route_id='omniroute-aihorde-qwen3-8b-free'
+    assert not r._configured(r.routes[route_id])
+    assert route_id not in [item['id'] for item in r.models(public_only=True)['data']]
+    with pytest.raises(HTTPProblem,match='no_eligible_route'):
+        r.chat({**PAYLOAD,'model':route_id},public_only=True,free_only=True)
+    assert calls==[]
+
+
+def test_omniroute_free_route_is_pinned_public_only_and_zero_budget(tmp_path,monkeypatch):
+    calls=[]
+    def upstream(url,body,key,timeout,headers=None):
+        calls.append((url,body,key,headers,timeout))
+        return 200,REPLY,None
+    env={
+        'ROUTER_OMNIROUTE_ENABLED':'true',
+        'ROUTER_OMNIROUTE_FREE_CONFIRMED':'true',
+        'OMNIROUTE_API_KEY':'gateway-fixture',
+        'OMNIROUTE_BASE_URL':'http://127.0.0.1:20128/v1',
+        'ROUTER_ENABLE_PREPAID':'false',
+        'ROUTER_DAILY_BUDGET_MICRO_USD':'0',
+    }
+    r=router(tmp_path,monkeypatch,env,upstream)
+    route_id='omniroute-aihorde-qwen3-8b-free'
+    route=r.routes[route_id]
+    assert r._configured(route)
+    assert route_id in [item['id'] for item in r.models(public_only=True)['data']]
+    assert route_id not in [item['id'] for item in r.models()['data']]
+    assert r._free_quota(route)==('provider:omniroute',2,20)
+    with pytest.raises(HTTPProblem,match='public_data_attestation_required'):
+        r.chat({**PAYLOAD,'model':route_id})
+
+    _,evidence,_=r.chat({**PAYLOAD,'model':route_id},public_only=True,free_only=True)
+    assert evidence['provider']=='omniroute' and evidence['stage']==1
+    assert evidence['costTier']=='free'
+    assert calls[0][0]=='http://127.0.0.1:20128/v1/chat/completions'
+    assert calls[0][1]['model']=='aihorde/koboldcpp/Qwen3-8B'
+    assert calls[0][2]=='gateway-fixture'
+    assert calls[0][3]=={
+        'X-OmniRoute-No-Cache':'true',
+        'x-omniroute-no-memory':'true',
+        'x-omniroute-no-log':'true',
+    }
+    assert calls[0][4]==45
+    assert r.budget.limit==0 and r.health()['prepaidEnabled'] is False
+    assert len(calls)==1
+
+
+def test_omniroute_free_route_rejects_any_other_model(tmp_path,monkeypatch):
+    config=json.loads(json.dumps(CONFIG))
+    route=next(item for item in config['unified_proxy']['routes']
+               if item['id']=='omniroute-aihorde-qwen3-8b-free')
+    route['model']='aihorde/koboldcpp/Qwen3-0.6B'
+    env={'ROUTER_OMNIROUTE_ENABLED':'true','ROUTER_OMNIROUTE_FREE_CONFIRMED':'true',
+         'OMNIROUTE_API_KEY':'gateway-fixture'}
+    r=UnifiedRouter(_resolve_env_placeholders(config),tmp_path/'other-model.db',env=env,
+                    transport=lambda *_:pytest.fail('non-allowlisted model must not call upstream'))
+    assert not r._configured(r.routes['omniroute-aihorde-qwen3-8b-free'])
+
+
+def test_http_transport_sends_omniroute_privacy_headers(monkeypatch):
+    captured={}
+    class Response:
+        status=200
+        def __enter__(self): return self
+        def __exit__(self,*_): return False
+        def read(self,_limit): return b'{}'
+    class Opener:
+        def open(self,request,timeout):
+            captured['headers']={name.lower():value for name,value in request.header_items()}
+            captured['timeout']=timeout
+            return Response()
+    monkeypatch.setattr('unified_router.urllib.request.build_opener',lambda *_:Opener())
+    assert http_json('https://gateway.example/v1/chat/completions',{'model':'vendor/fixed'},'',3,{
+        'X-OmniRoute-No-Cache':'true',
+        'x-omniroute-no-memory':'true',
+        'x-omniroute-no-log':'true',
+    })==(200,{},None)
+    assert captured['headers']['x-omniroute-no-cache']=='true'
+    assert captured['headers']['x-omniroute-no-memory']=='true'
+    assert captured['headers']['x-omniroute-no-log']=='true'
+    assert captured['timeout']==3

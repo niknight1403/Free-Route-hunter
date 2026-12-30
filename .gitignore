@@ -6,6 +6,8 @@ venv/
 .env
 .env.*
 !.env.example
+webapp/node_modules/
+webapp/dist/
 data/
 generated/routes_patch.json
 generated/routes_patch.json.tmp

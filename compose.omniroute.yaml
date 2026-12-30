@@ -1,0 +1,31 @@
+# Optional local OmniRoute gateway. The free route needs its own explicit
+# confirmation; the independent prepaid route remains behind all existing gates.
+services:
+  router:
+    environment:
+      OMNIROUTE_BASE_URL: "http://omniroute:20128/v1"
+
+  omniroute:
+    image: "${OMNIROUTE_IMAGE:-cheaperinference/omniroute:3.8.56}"
+    restart: unless-stopped
+    stop_grace_period: 40s
+    environment:
+      DATA_DIR: "/app/data"
+      HOSTNAME: "0.0.0.0"
+      REQUIRE_API_KEY: "true"
+      OMNIROUTE_API_KEY: "${OMNIROUTE_API_KEY:?Set OMNIROUTE_API_KEY in .env}"
+    expose:
+      - "20128"
+    ports:
+      - "127.0.0.1:${OMNIROUTE_PORT:-20128}:20128"
+    volumes:
+      - omniroute-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "healthcheck.mjs"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+
+volumes:
+  omniroute-data:

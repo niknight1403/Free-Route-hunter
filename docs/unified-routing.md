@@ -11,13 +11,15 @@ ausschließlich am Router. Die Clients bekommen den separaten `MASTER_ROUTER_KEY
 | `local` | Nur Ollama, auch ohne Internet |
 | Konkrete ID aus `GET /v1/models` | Bewusst gewählte, freigegebene Route |
 
-Die Verfügbarkeit der kostenlosen Anbieter kann sich ändern. Groq, Cerebras
-und Google erst mit `ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED=true` aktivieren,
-wenn die verwendeten Anbieterprojekte bzw. Schlüssel keine Nutzungskosten
-auslösen können. Für OpenRouter Free genügt der Schlüssel; das Modell
-[`openrouter/free`](https://openrouter.ai/openrouter/free) und die geprüften
-kostenlosen Modellvarianten sind von bezahlten Modell-IDs getrennt.
-Das Auslesen der Modellliste ist kein erfolgreicher Inferenztest.
+Die Verfügbarkeit kostenloser Anbieter und ihre Nutzungsbedingungen können sich
+ändern. OpenRouter-Stage-1 verlangt `ROUTER_OPENROUTER_FREE_CONFIRMED=true` und
+pro Anfrage `X-Route-Hunter-Public-Only: 1`; es bleibt ohne diese Bestätigung
+gesperrt. OpenRouters [Free-Varianten-Doku](https://openrouter.ai/docs/guides/routing/model-variants/free)
+sagt, für ausschließliche Nutzung kostenloser Endpunkte seien keine Credits
+nötig, während die [API Terms §4.1](https://openrouter.ai/terms) Credits für
+API-Zugriff verlangen. Dieser Widerspruch ist ungeklärt: Nullpreisgrenzen,
+kein kostenpflichtiger Provider-Fallback und standardmäßig deaktivierte
+Discovery bleiben bestehen. Ein Katalogeintrag ist kein Inferenznachweis.
 
 ## Lokal starten
 
@@ -97,6 +99,123 @@ direkten Provider oder redundanten Fallbacks in LiteLLM ergänzen, sonst
 können dessen Clients die zentralen Budget- und Modellregeln umgehen.
 Die Proxy-Konfiguration folgt dem
 [LiteLLM-Konfigurationsformat](https://docs.litellm.ai/docs/proxy/configs).
+
+## Optionales OmniRoute-Gateway
+
+OmniRoute ist ein Gateway, kein einzelner kostenloser Anbieter: `auto` kann
+kostenpflichtige Ziele wählen. Free Route Hunter trennt deshalb einen festen,
+bestätigten Stage-1-Free-Pfad vom unveränderten Stage-3-Prepaid-Pfad.
+
+Der Free-Pfad ist ausschließlich auf `aihorde/koboldcpp/Qwen3-8B` gepinnt.
+OmniRoute dokumentiert AI Horde als NOAUTH-Anbieter; es wird kein AI-Horde-Key
+benötigt. Das Modell steht in der öffentlichen AI-Horde-Modellliste. OmniRoute
+listete es bei der Verifikation nicht in seinem eigenen `/v1/models`-Katalog;
+eine explizite Anfrage mit dem provider-präfixierten Modell lieferte jedoch
+HTTP 200 und den OmniRoute-Provider-Header `horde`. Die Modellkatalog-Lücke ist
+damit bekannt; die feste Route verlässt sich nicht auf dynamische Entdeckung.
+AI-Horde-Wartezeiten variieren. Dessen [Datenschutzhinweis](https://aihorde.net/api/v2/documents/privacy)
+nennt IP-Adressen und Prompts als mögliche Nutzungsdaten: Nur Inhalte verwenden,
+die für öffentliche Verarbeitung geeignet sind.
+
+Die Integration ist nur aktiv, wenn `ROUTER_OMNIROUTE_ENABLED=true`,
+`ROUTER_OMNIROUTE_FREE_CONFIRMED=true` und ein lokaler `OMNIROUTE_API_KEY`
+gesetzt sind. Die Modell-ID ist im FRH-Code fest allowlistet; sie lässt sich
+nicht per Umgebungsvariable auf `auto` oder ein anderes Modell umstellen. Der
+Free-Pfad hat lokale Obergrenzen von 2 Anfragen pro Minute und 20 pro Tag je
+Routerprozess. Er verlangt den öffentlichen Daten-Scope
+`X-Route-Hunter-Public-Only: 1` und kann zusätzlich mit
+`X-Route-Hunter-Free-Only: 1` genutzt werden. Ohne Public-Only-Kennzeichnung
+bleibt er gesperrt. `ROUTER_CLOUD_FREE_ACCOUNT_CONFIRMED` ist dafür nicht nötig.
+`ROUTER_OMNIROUTE_TIMEOUT_S` ist für AI-Horde-Wartezeiten separat auf 4–45
+Sekunden begrenzt (Default 45); die allgemeine Request-Deadline begrenzt den
+Gesamtaufruf weiterhin.
+
+Das optionale Compose-Overlay bindet den Gateway-Port am Host nur an Loopback,
+erlaubt dem FRH-Container aber den Zugriff über das interne Compose-Netz. Die
+OmniRoute-API verlangt einen Gateway-Key:
+
+```bash
+docker compose -f compose.yaml -f compose.omniroute.yaml up -d router omniroute
+```
+
+Der Overlay-Standard ist das offizielle Image `cheaperinference/omniroute:3.8.56`.
+Richte im lokalen OmniRoute-Dashboard ausschließlich AI Horde als NOAUTH-Verbindung
+ein. Da der OmniRoute-Modellkatalog die gepinnte ID auslassen kann, ist für die
+Verifikation eine explizite synthetische Chat-Anfrage an genau diese ID maßgeblich.
+Keine Provider- oder Abrechnungsdaten an OmniRoute übergeben. `OMNIROUTE_API_KEY` ist nur der
+interne Gateway-Schlüssel; lagere ihn ausschließlich in der ignorierten lokalen
+`.env` und in der geschützten Laufzeitumgebung.
+
+Für die kostenlose Route bleibt `ROUTER_ENABLE_PREPAID=false` und
+`ROUTER_DAILY_BUDGET_MICRO_USD=0`. Die getrennte `omniroute-prepaid`-Route bleibt
+ineligible, solange nicht zusätzlich `ROUTER_ENABLE_PREPAID=true`, ein positives
+Tagesbudget, ein festes `OMNIROUTE_MODEL` sowie positive Preisobergrenzen für
+Eingabe und Ausgabe gesetzt werden. `auto` ist dort weiterhin gesperrt; die
+bestehenden Stage-3-Gates werden durch den Free-Pfad nicht geändert.
+
+Der Router sendet außerdem `X-OmniRoute-No-Cache`, `x-omniroute-no-memory` und
+`x-omniroute-no-log`. Die offizielle
+[OmniRoute API-Referenz](https://github.com/cheaper-inference/OmniRoute/blob/release/v3.8.57/docs/reference/API_REFERENCE.md)
+beschreibt diese Header und die OpenAI-kompatible Chat-Completions-API; der
+[Self-Host-Guide](https://github.com/cheaper-inference/OmniRoute/blob/release/v3.8.57/docs/getting-started/SELF_HOST_GUIDE.md)
+beschreibt API-Key-Pflicht und Startoptionen.
+
+Für `OMNIROUTE_BASE_URL` akzeptiert der Router HTTP nur für Loopback, private
+IP-Adressen und die Compose-/Hostnamen `omniroute` bzw. `host.docker.internal`;
+öffentliche Hosts benötigen HTTPS. HTTP-Weiterleitungen werden nicht verfolgt.
+Nach Änderungen an `.env` den Router neu starten. Der Gateway-Key gehört nicht
+in Git oder Frontend-Konfigurationen.
+
+Die feste AI-Horde-Route bleibt auf öffentliche Inhalte beschränkt. Sie sendet
+höchstens 512 Ausgabetokens und wird übersprungen, wenn die serialisierten
+Nachrichten mehr als 4096 UTF-8-Bytes haben. Bei Quotenfehlern oder Ausfällen
+läuft die normale Free-Failoverkette weiter; bei einer unklaren oder ausdrücklich
+nicht wiederholbaren Providerantwort wird dieselbe Anfrage nicht blind erneut
+abgeschickt.
+
+## Weitere kostenlose Routen und Werkzeuge
+
+**Kilo** ist auf `upstage/solar-mini-4-5-free` festgelegt. Der [offizielle
+Katalog](https://api.kilo.ai/api/openrouter/models) führt für Prompt, Completion
+und Request einen Nullpreis sowie Text-Ein-/Ausgabe und Upstage als einzigen
+Inference-Provider. FRH prüft den exakten Katalogdatensatz, begrenzt den Preis
+auf null und setzt `only=upstage`, `data_collection=deny`, `zdr=true` und
+`allow_fallbacks=false`. Da die Modellmetadaten eine mögliche Promptnutzung zum
+Training angeben, darf die Route ausschließlich öffentliche, nicht vertrauliche
+Inhalte erhalten. `ROUTER_KILO_FREE_ACCOUNT_CONFIRMED=true` und
+`ROUTER_KILO_PUBLIC_PROMPTS_ONLY=true` sind erforderlich; accountbasierter
+Zugang verlangt zusätzlich die globale Cloud-Bestätigung. Die optionale
+anonyme Route braucht `ROUTER_KILO_ANONYMOUS_FREE=true` und sendet keinen
+Kilo-Schlüssel. Das lokale FRH-Limit ist 5 RPM/30 RPD vor Sicherheitsreserve;
+es ist keine Kilo-Kontingentgarantie. Der Anbieter kann eigene Konto- oder
+IP-Limits durchsetzen. Für jede Anfrage ist weiterhin der Public-Only-Header
+Pflicht.
+
+**OVHcloud** hat drei fest allowlistete anonyme Kandidaten:
+`Olala-v1.0-mini-7A1B`, `Olala-v1.0-summarise` und
+`Olala-v1.0-translate`. Der [offizielle Katalog](https://catalog.endpoints.ai.ovh.net/rest/v1/models_v2)
+muss bei einem frischen Read exakt `available`, `live`, Nullpreise für Ein- und
+Ausgabe, einen allowlisteten Endpoint und 2 anonyme Requests pro Minute, IP und
+Modell belegen. `ROUTER_OVH_ANONYMOUS_TEST_ONLY=true` schaltet die Routen frei;
+es wird kein OVH-Schlüssel gesendet. Das gemeinsame lokale Limit beträgt
+2 RPM/30 RPD vor Sicherheitsreserve. Fehlende oder geänderte Katalogdaten
+sperren die Route. Die Katalogprüfung belegt keine erfolgreiche Inferenz; in
+dieser Aktualisierung wurde keine OVH-Inferenz verifiziert. Während eines
+429-Cooldowns nicht erneut testen.
+
+Der lokale MCP-Server lässt sich aus dem Repository-Root mit
+`python3 -m scripts.mcp_server` starten. Er stellt neben lokalen Prüf- und
+Chunking-Werkzeugen die read-only Werkzeuge `wikidata_search` und `arxiv_search`
+bereit. Beide verlangen `public_only=true`, akzeptieren nur kurze Suchtexte und
+verwenden fest eingebaute HTTPS-Endpunkte; arXiv-Anfragen werden mindestens
+3 Sekunden auseinandergehalten. Keine privaten Notizen oder identifizierenden
+Angaben als öffentliche Suchanfrage übermitteln.
+
+Für Sprache ist `tts_auto_wav` eine reine Offline-Kette: Piper wird für
+installierte deutsche/englische Stimmen zuerst versucht, danach folgt eSpeak NG.
+Es wird kein Cloud-TTS aufgerufen. `tts_wav` bleibt der direkte eSpeak-Pfad und
+`tts_neural_wav` der direkte Piper-Pfad; nicht installierte optionale Stimmen
+werden nicht heruntergeladen.
 
 ## Prepaid-Freigabe und Kostenlimits
 

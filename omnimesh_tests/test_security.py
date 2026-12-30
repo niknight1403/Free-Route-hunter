@@ -18,6 +18,9 @@ PROMPT = (
     "Nutze den Key sk-abcdefghijklmnop1234 und die DB "
     "postgres://admin:s3cr3t@db.internal:5432/app fuer den Test."
 )
+GITHUB_TOKEN = "ghp_" + "AbCdEf0123456789AbCdEf0123456789"
+GOOGLE_API_KEY = "AIza" + "SyA1234567890abcdefghijklmnopqrstu"
+PRIVATE_KEY_HEADER = "-----BEGIN " + "RSA PRIVATE KEY-----"
 
 
 class TestOutboundScrubber(unittest.TestCase):
@@ -34,7 +37,7 @@ class TestOutboundScrubber(unittest.TestCase):
         self.assertEqual(restored, PROMPT)
 
     def test_hard_block_private_key(self) -> None:
-        pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----"
+        pem = f"{PRIVATE_KEY_HEADER}\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----"
         with self.assertRaises(SecurityPolicyError):
             self.scrubber.scrub_text(pem)
 
@@ -49,8 +52,7 @@ class TestOutboundScrubber(unittest.TestCase):
 
     def test_all_token_families(self) -> None:
         text = (
-            "ghp_AbCdEf0123456789AbCdEf0123456789 "
-            "AIzaSyA1234567890abcdefghijklmnopqrstu "
+            GITHUB_TOKEN + " " + GOOGLE_API_KEY + " "
             "xoxb-1234567890-abcdefghij "
             "Bearer abcdefghijklmnopqrstuvwxyz"
         )
@@ -87,7 +89,7 @@ class TestOutboundScrubber(unittest.TestCase):
 
     def test_fail_open_marks_blocked(self) -> None:
         permissive = OutboundSecretScrubber(fail_closed=False)
-        result = permissive.scrub_text("-----BEGIN PRIVATE KEY-----")
+        result = permissive.scrub_text("-----BEGIN " + "PRIVATE KEY-----")
         self.assertTrue(result.blocked)
         self.assertEqual(result.text, "")
 
@@ -154,7 +156,7 @@ class TestLeakScannerAndReplayGuard(unittest.TestCase):
         diff = (
             "--- a/config.py\n"
             "+++ b/config.py\n"
-            "+TOKEN = 'ghp_AbCdEf0123456789AbCdEf0123456789'\n"
+            f"+TOKEN = '{GITHUB_TOKEN}'\n"
             "+STUB = '__OMNIMESH_SECRET_1__'\n"
         )
         with self.assertRaises(SecurityPolicyError) as ctx:
@@ -185,7 +187,7 @@ class TestLeakScannerAndReplayGuard(unittest.TestCase):
 
     def test_diff_mode_ignores_removed_lines(self) -> None:
         scanner = PostRunLeakScanner(fail_on_findings=False)
-        diff = "--- a/x\n+++ b/x\n-TOKEN = 'ghp_AbCdEf0123456789AbCdEf0123456789'\n+TOKEN = 'clean'\n"
+        diff = f"--- a/x\n+++ b/x\n-TOKEN = '{GITHUB_TOKEN}'\n+TOKEN = 'clean'\n"
         report = scanner.scan_text("change.diff", diff)
         self.assertTrue(report.passed)
 

@@ -53,6 +53,7 @@
                   "ollama",
                   "nanogpt",
                   "venice",
+                  "omniroute",
                   "kilo",
                   "sambanova",
                   "cloudflare",
@@ -121,7 +122,8 @@
                       "enum": [
                         "openrouter",
                         "nanogpt",
-                        "venice"
+                        "venice",
+                        "omniroute"
                       ]
                     }
                   }
@@ -178,7 +180,8 @@
                         "nvidia",
                         "ovh",
                         "zai",
-                        "typhoon"
+                        "typhoon",
+                        "omniroute"
                       ]
                     }
                   }

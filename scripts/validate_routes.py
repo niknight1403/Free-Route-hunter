@@ -25,6 +25,28 @@ for cat, routes in cfg["routes"].items():
         route_ids.add(r["id"])
 ok(f"{len(route_ids)} routes cost=0 free_only=true")
 
+# Unified Router stage-1/2 routes are free-only; stage 3 is separately prepaid-gated.
+proxy_rows = cfg.get("unified_proxy", {}).get("routes", [])
+if not isinstance(proxy_rows, list) or not proxy_rows:
+    fail("unified_proxy.routes missing")
+proxy_ids = set()
+for r in proxy_rows:
+    if not isinstance(r, dict): fail("proxy route must be an object")
+    rid, provider, stage, model = r.get("id"), r.get("provider"), r.get("stage"), r.get("model")
+    if not isinstance(rid, str) or rid in proxy_ids: fail(f"duplicate or invalid proxy route {rid}")
+    proxy_ids.add(rid)
+    if type(stage) is not int or stage not in (1, 2, 3): fail(f"{rid} invalid stage")
+    expected_tier = "prepaid_payg" if stage == 3 else "free"
+    if r.get("cost_tier") != expected_tier: fail(f"{rid} cost_tier must be {expected_tier}")
+    if stage < 3 and (not isinstance(model, str) or not model): fail(f"{rid} free route needs a fixed model")
+    if provider == "kilo" and model != "upstage/solar-mini-4-5-free":
+        fail(f"{rid} Kilo model is not the fixed free Upstage model")
+    if provider == "ovh" and model not in {
+        "Olala-v1.0-mini-7A1B", "Olala-v1.0-summarise", "Olala-v1.0-translate"
+    }:
+        fail(f"{rid} OVH model is not allowlisted")
+ok(f"{len(proxy_ids)} Unified Router routes have valid cost tiers and pinned Kilo/OVH IDs")
+
 # openrouter models must be :free or openrouter/free
 for r in cfg["routes"].get("llm",[]):
     if r.get("provider")=="openrouter":
