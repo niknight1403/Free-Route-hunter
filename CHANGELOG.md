@@ -1,3 +1,8 @@
+## 2.7.0 (2027-01-02)
+- Add strict read-only provider metadata inventory with explicit account gates, bounded responses and authenticated status.
+- Metadata candidates are not granted inference or GPU execution; unverified costs and quotas remain blocked.
+- Verified local Ollama and TLS PostgreSQL, plus real LiteLLM Docker smoke.
+
 ## 2.6.0 (2026-12-30)
 - Add opt-in Groq Free routes for the exact `openai/gpt-oss-20b` and `openai/gpt-oss-120b` IDs, plus Cloudflare Workers AI Free `@cf/google/gemma-4-26b-a4b-it`; all require account-specific confirmation and per-request public-only scope. Cloudflare uses the documented 10,000-Neuron/day Workers Free allowance.
 - Keep Kilo's `data_collection=deny`, `zdr=true`, Upstage-only routing and zero-price fallback limits; anonymous Kilo now uses its own explicit opt-in without falsely requiring an account flag. Retain fail-closed gates and quarantines for unverified or non-durable offers.
