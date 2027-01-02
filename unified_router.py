@@ -28,6 +28,7 @@ from plugins.tool_gateway import TOOLS, execute_tool, available_tools
 from plugins import mesh_bridge
 from plugins import ovh_catalog
 from plugins import kilo_catalog
+from plugins.provider_inventory import read_snapshot
 
 BASES = {
     'groq': 'https://api.groq.com/openai/v1',
@@ -1161,6 +1162,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200,router.health())
             elif method=='GET' and self.path=='/v1/routes/status':
                 self._json(200,router.route_status())
+            elif method=='GET' and self.path=='/v1/provider-inventory':
+                self._json(200,read_snapshot(router.env.get('ROUTER_PROVIDER_INVENTORY_PATH','')))
             elif method=='GET' and self.path=='/v1/capabilities':
                 self._json(200,router.capabilities)
             elif method=='GET' and self.path=='/v1/mesh/capabilities':
