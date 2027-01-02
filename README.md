@@ -174,3 +174,67 @@ With `ROUTER_DYNAMIC_FREE_FALLBACK=true`, authenticated `auto`/`free` requests c
 - Credentials never reach the mesh: mesh routes carry no `api_key_env`, and the router injects provider keys inside its own transport.
 - Bounds: `ROUTER_OMNIMESH_MAX_PARALLEL` (1-4, default 2), `ROUTER_OMNIMESH_MAX_FANOUT` (1-4, default 2), `ROUTER_OMNIMESH_CHUNK_CHARS` (200-2000, default 800), prompt at most 20,000 characters, at most three routes per bundle. A fan-out whose chunk count exceeds the limit is rejected with `413 mesh_fanout_too_large`; a local-only request is rejected with `403 mesh_local_scope_unsupported`.
 - Default is off: without `ROUTER_OMNIMESH_ENABLED=true` the endpoint answers `403 mesh_disabled`. The villa tools token cannot execute mesh bundles. Mesh results are orchestration evidence only, not proof of live provider inference.
+
+## Read-only multi-provider inventory (2027-01-02)
+
+The metadata scanner is an independent operator process, not a route activator. It
+supports public OpenRouter model metadata and private/local Ollama inventory, plus
+fixed official authenticated model-list GET endpoints for Gemini, Groq, Cerebras,
+SambaNova, Mistral and Hugging Face when explicitly enabled. **No prompts, completion
+POSTs, cloud GPU calls, billing changes, credential writes or paid fallback.**
+
+```sh
+mkdir -p data
+python -m scripts.provider_inventory --public-catalog --output data/provider-inventory.json
+# Optional regular refresh (single operator process, 60–3600 s):
+python -m scripts.provider_inventory --public-catalog --watch-seconds 300 --output data/provider-inventory.json
+# Optional: add --account-metadata ONLY after reviewing and explicitly setting
+# ROUTER_<PROVIDER>_METADATA_OPT_IN=true and ROUTER_<PROVIDER>_METADATA_TERMS_CONFIRMED=true.
+```
+
+Inject actual provider keys via environment variables or GitHub Actions Secrets in a
+trusted server execution context. Nothing reads a `.env` file or a GitHub secret
+value through GitHub APIs; `.env` stays gitignored. Google's `GEMINI_API_KEY` and
+legacy `GOOGLE_API_KEY` are aliases; conflicting values fail closed. Placeholder
+values are never transmitted. GitHub Models was fully retired on 2026-07-30
+([official GitHub Docs](https://docs.github.com/en/github-models)); the scanner reports
+`service_retired` and never reads or forwards `GITHUB_TOKEN` to inference providers.
+Google's [Gemini API terms](https://ai.google.dev/gemini-api/terms) require Paid Services
+when making API clients available in EEA/Switzerland/UK, and personal quotas are in
+[AI Studio](https://ai.google.dev/gemini-api/docs/rate-limits). Do not enable this
+German 0 EUR deployment on that basis. Hugging Face credits may become PAYG
+([pricing](https://huggingface.co/docs/inference-providers/en/pricing)); model metadata
+must not be used as evidence for free inference or quota. Other model-list responses
+likewise cannot prove free-plan entitlement.
+
+Official metadata references: [OpenRouter](https://openrouter.ai/docs/api_reference/models),
+[Google](https://ai.google.dev/api/models), [Groq](https://console.groq.com/docs/models),
+[Cerebras](https://inference-docs.cerebras.ai/api-reference/models/list-models),
+[SambaNova](https://docs.sambanova.ai/docs/en/integrations/assemblyai),
+[Mistral](https://docs.mistral.ai/api/endpoint/models),
+[Hugging Face](https://huggingface.co/docs/inference-providers/en/providers),
+[Ollama](https://docs.ollama.com/api/tags).
+
+The public OpenRouter scanner retains only explicit `:free` IDs with zero for
+**all** listed price components and text support; rolling aliases, contradictory
+model IDs, malformed prices, and nonzero prices never become candidates. A successful
+200 catalog is not verified inference. A local Ollama tag must have positive local
+size and no cloud or remote host/model marker. Local electricity is not necessarily
+free. Authenticated catalog GETs use no ambient proxy and never follow redirects.
+HTTP 429 and 5xx back off for at least 60 seconds in this scanner process (respecting longer numeric/HTTP-date Retry-After); authentication failures cool down 15 minutes; no retries
+or provider quota claims. `USE_MOCK_SERVICES=true` suppresses every network probe,
+including local, and produces only disabled states. Unit tests use explicit fixtures
+and never assert them as live health.
+
+Set `ROUTER_PROVIDER_INVENTORY_PATH` to the operator-owned snapshot file for the
+master-authenticated read-only `GET /v1/provider-inventory` endpoint. A bounded,
+non-symlink snapshot is validated and projected; stale (>15 min), missing, or invalid
+reports cannot be execution evidence. Each row gives `metadataState`,
+`credentialState` (never the key), `models`, `executionEligible:false`,
+`quotaVerified:false` and `freeAccountVerified:false`. Ollama's installed metadata
+is distinct from actual local inference. `ROUTER_STRICT_FREE_ONLY=true` is the FRH configuration name; the user-facing
+`STRICT_FREE_TIER_ONLY` is not a switch for the existing gateway. No route/auth/budget/quota policy is changed;
+existing `GET /v1/routes/status` remains separate. GitHub Secrets may inject the named
+variables in an authorized workflow; this change adds no workflows, secrets or
+remote configuration. Do not enable inference until fresh account/Terms/privacy and
+hard-zero-cost provider evidence is available and the actual inference gates pass.
